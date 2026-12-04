@@ -1,0 +1,208 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: #060913;
+    color: #f1f5f9;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Subtle architectural cyber-grid canvas */
+.nexa-cyber-grid {
+  background-color: #060913;
+  background-image:
+    radial-gradient(ellipse 75% 50% at 50% -10%, rgba(56, 189, 248, 0.14), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 85% 18%, rgba(168, 85, 247, 0.12), transparent 68%),
+    radial-gradient(ellipse 50% 45% at 15% 85%, rgba(14, 165, 233, 0.08), transparent 65%),
+    linear-gradient(to right, rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(168, 85, 247, 0.04) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+  background-position: 0 0, 0 0, 0 0, -1px -1px, -1px -1px;
+}
+
+.nexa-grid-vignette {
+  mask-image: radial-gradient(ellipse 92% 85% at 50% 45%, #000 55%, rgba(0, 0, 0, 0.35) 100%);
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.38);
+}
+
+/* Rich Markdown styling for Nexa Arch AI responses */
+.nexa-markdown {
+  font-size: 0.96rem;
+  line-height: 1.72;
+  color: #e2e8f0;
+  word-wrap: break-word;
+}
+
+.nexa-markdown > *:first-child {
+  margin-top: 0;
+}
+
+.nexa-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.nexa-markdown h1,
+.nexa-markdown h2,
+.nexa-markdown h3,
+.nexa-markdown h4 {
+  font-family: var(--font-display);
+  color: #f8fafc;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.4em;
+  margin-bottom: 0.55em;
+  text-wrap: balance;
+}
+
+.nexa-markdown h1 {
+  font-size: 1.38rem;
+}
+
+.nexa-markdown h2 {
+  font-size: 1.18rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.nexa-markdown h3 {
+  font-size: 1.04rem;
+  color: #7dd3fc;
+}
+
+.nexa-markdown p {
+  margin-top: 0.7em;
+  margin-bottom: 0.7em;
+}
+
+.nexa-markdown ul,
+.nexa-markdown ol {
+  margin-top: 0.65em;
+  margin-bottom: 0.85em;
+  padding-left: 1.4rem;
+}
+
+.nexa-markdown ul {
+  list-style-type: disc;
+}
+
+.nexa-markdown ol {
+  list-style-type: decimal;
+}
+
+.nexa-markdown li {
+  margin-top: 0.32em;
+  margin-bottom: 0.32em;
+}
+
+.nexa-markdown li::marker {
+  color: #38bdf8;
+}
+
+.nexa-markdown strong {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.nexa-markdown a {
+  color: #38bdf8;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nexa-markdown blockquote {
+  margin: 1rem 0;
+  padding: 0.85rem 1.1rem;
+  border-radius: 0.75rem;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  color: #cbd5e1;
+}
+
+.nexa-markdown table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 0.65rem;
+  overflow: hidden;
+}
+
+.nexa-markdown thead {
+  background: rgba(30, 41, 59, 0.75);
+}
+
+.nexa-markdown th {
+  text-align: left;
+  padding: 0.65rem 0.85rem;
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: #f8fafc;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.nexa-markdown td {
+  padding: 0.6rem 0.85rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+}
+
+.nexa-markdown hr {
+  border: 0;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.16);
+  margin: 1.25rem 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

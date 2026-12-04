@@ -1,0 +1,6 @@
+{
+  "name": "Nexa Arch AI",
+  "description": "Futuristic AI workspace specializing in exterior design, interior design, architecture, and general-purpose intelligence.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

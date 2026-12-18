@@ -6,6 +6,11 @@
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
   }
 
   html,
@@ -13,6 +18,16 @@
   #root {
     height: 100%;
     font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  .dark html,
+  .dark body,
+  .dark #root,
+  html.dark,
+  html.dark body,
+  html.dark #root {
     background-color: #060913;
     color: #f1f5f9;
   }
@@ -32,8 +47,20 @@
   }
 }
 
-/* Subtle architectural cyber-grid canvas */
+/* Architectural studio grid canvas — Light & Dark */
 .nexa-cyber-grid {
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(ellipse 75% 50% at 50% -10%, rgba(14, 165, 233, 0.08), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 85% 18%, rgba(139, 92, 246, 0.06), transparent 68%),
+    linear-gradient(to right, rgba(15, 23, 42, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+  background-position: 0 0, 0 0, -1px -1px, -1px -1px;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.dark .nexa-cyber-grid {
   background-color: #060913;
   background-image:
     radial-gradient(ellipse 75% 50% at 50% -10%, rgba(56, 189, 248, 0.14), transparent 70%),
@@ -49,7 +76,7 @@
   mask-image: radial-gradient(ellipse 92% 85% at 50% 45%, #000 55%, rgba(0, 0, 0, 0.35) 100%);
 }
 
-/* Custom sleek dark scrollbar */
+/* Custom sleek scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -60,20 +87,34 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.2);
+  background: rgba(100, 116, 139, 0.28);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
+  background: rgba(14, 165, 233, 0.45);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
   background: rgba(56, 189, 248, 0.38);
 }
 
-/* Rich Markdown styling for Nexa Arch AI responses */
+/* Rich open-canvas Markdown styling for Nexa Arch AI responses */
 .nexa-markdown {
-  font-size: 0.96rem;
-  line-height: 1.72;
-  color: #e2e8f0;
+  font-size: 0.975rem;
+  line-height: 1.78;
+  letter-spacing: 0.004em;
+  color: #1e293b;
   word-wrap: break-word;
+}
+
+.dark .nexa-markdown {
+  letter-spacing: 0.006em;
+  color: #e6edf5;
 }
 
 .nexa-markdown > *:first-child {
@@ -89,32 +130,47 @@
 .nexa-markdown h3,
 .nexa-markdown h4 {
   font-family: var(--font-display);
-  color: #f8fafc;
+  color: #0f172a;
   font-weight: 600;
   letter-spacing: -0.015em;
-  margin-top: 1.4em;
+  margin-top: 1.45em;
   margin-bottom: 0.55em;
   text-wrap: balance;
 }
 
+.dark .nexa-markdown h1,
+.dark .nexa-markdown h2,
+.dark .nexa-markdown h3,
+.dark .nexa-markdown h4 {
+  color: #f8fafc;
+}
+
 .nexa-markdown h1 {
-  font-size: 1.38rem;
+  font-size: 1.42rem;
 }
 
 .nexa-markdown h2 {
-  font-size: 1.18rem;
+  font-size: 1.2rem;
   padding-bottom: 0.35rem;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.1);
+}
+
+.dark .nexa-markdown h2 {
   border-bottom: 1px solid rgba(148, 163, 184, 0.14);
 }
 
 .nexa-markdown h3 {
-  font-size: 1.04rem;
+  font-size: 1.05rem;
+  color: #0369a1;
+}
+
+.dark .nexa-markdown h3 {
   color: #7dd3fc;
 }
 
 .nexa-markdown p {
-  margin-top: 0.7em;
-  margin-bottom: 0.7em;
+  margin-top: 0.72em;
+  margin-bottom: 0.72em;
 }
 
 .nexa-markdown ul,
@@ -138,24 +194,42 @@
 }
 
 .nexa-markdown li::marker {
+  color: #0284c7;
+}
+
+.dark .nexa-markdown li::marker {
   color: #38bdf8;
 }
 
 .nexa-markdown strong {
-  color: #f8fafc;
+  color: #0f172a;
   font-weight: 600;
 }
 
+.dark .nexa-markdown strong {
+  color: #f8fafc;
+}
+
 .nexa-markdown a {
-  color: #38bdf8;
+  color: #0284c7;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.dark .nexa-markdown a {
+  color: #38bdf8;
 }
 
 .nexa-markdown blockquote {
   margin: 1rem 0;
   padding: 0.85rem 1.1rem;
   border-radius: 0.75rem;
+  background: rgba(241, 245, 249, 0.9);
+  border: 1px solid rgba(14, 165, 233, 0.22);
+  color: #334155;
+}
+
+.dark .nexa-markdown blockquote {
   background: rgba(15, 23, 42, 0.75);
   border: 1px solid rgba(56, 189, 248, 0.22);
   color: #cbd5e1;
@@ -167,12 +241,20 @@
   border-collapse: collapse;
   font-size: 0.88rem;
   font-variant-numeric: tabular-nums;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid rgba(15, 23, 42, 0.12);
   border-radius: 0.65rem;
   overflow: hidden;
 }
 
+.dark .nexa-markdown table {
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
 .nexa-markdown thead {
+  background: rgba(241, 245, 249, 0.95);
+}
+
+.dark .nexa-markdown thead {
   background: rgba(30, 41, 59, 0.75);
 }
 
@@ -181,12 +263,22 @@
   padding: 0.65rem 0.85rem;
   font-family: var(--font-display);
   font-weight: 600;
+  color: #0f172a;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.12);
+}
+
+.dark .nexa-markdown th {
   color: #f8fafc;
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
 }
 
 .nexa-markdown td {
   padding: 0.6rem 0.85rem;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+.dark .nexa-markdown td {
   border-top: 1px solid rgba(148, 163, 184, 0.12);
   color: #cbd5e1;
 }
@@ -194,8 +286,30 @@
 .nexa-markdown hr {
   border: 0;
   height: 1px;
-  background: rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.1);
   margin: 1.25rem 0;
+}
+
+.dark .nexa-markdown hr {
+  background: rgba(148, 163, 184, 0.16);
+}
+
+/* Clean, responsive KaTeX math & chemistry formula rendering */
+.nexa-markdown .katex {
+  font-size: 1.03em;
+  color: inherit;
+}
+
+.nexa-markdown .katex-display {
+  margin: 0.95rem 0;
+  padding: 0.35rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.nexa-markdown .katex-display > .katex {
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

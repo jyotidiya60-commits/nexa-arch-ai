@@ -1,12 +1,16 @@
 export type PlanTierId = 'free' | 'pro' | 'advanced';
 export type AssistantMode = 'arch' | 'general' | 'teacher';
 export type MemoryCategory = 'profile' | 'style' | 'study' | 'preference';
+export type MemorySource = 'chat' | 'manual' | 'profile';
 
 export interface MemoryItem {
   id: string;
   fact: string;
   category: MemoryCategory;
   updatedAt: number;
+  sessionId?: string;
+  sessionIds?: string[];
+  source?: MemorySource;
 }
 
 export interface UserProfile {
@@ -26,11 +30,38 @@ export interface AttachmentImage {
   previewUrl: string;
 }
 
+export type ImageAspectRatio = '1:1' | '16:9' | '9:16';
+
 export interface GeneratedImage {
   id: string;
   mimeType: string;
   dataUrl: string;
   prompt: string;
+  aspectRatio?: ImageAspectRatio;
+}
+
+export interface VideoSceneBeat {
+  timeRange: string;
+  caption: string;
+  visualCue: string;
+  cameraMove: string;
+}
+
+export interface GeneratedVideo {
+  id: string;
+  title: string;
+  prompt: string;
+  enhancedPrompt: string;
+  aspectRatio: '16:9' | '9:16' | '1:1';
+  durationSeconds: number;
+  cameraMotion: string;
+  palette: [string, string, string];
+  scenes: VideoSceneBeat[];
+  videoUrl?: string | null;
+  referencePreviewUrl?: string;
+  isRenderingKeyframe?: boolean;
+  mode: 'preview' | 'rendered';
+  providerNote?: string;
 }
 
 export interface ChatMessage {
@@ -39,10 +70,15 @@ export interface ChatMessage {
   content: string;
   images?: AttachmentImage[];
   generatedImages?: GeneratedImage[];
+  generatedVideo?: GeneratedVideo;
   isGeneratingImage?: boolean;
+  isGeneratingVideo?: boolean;
+  requestKind?: 'text' | 'image' | 'video';
+  requestAspectRatio?: ImageAspectRatio;
   renderStatus?: string;
   createdAt: number;
   isError?: boolean;
+  feedback?: 'like' | 'dislike' | null;
 }
 
 export interface ChatSession {
@@ -70,12 +106,12 @@ export const PRICING_TIERS: PricingTier[] = [
     priceInr: 'Rs 0',
     cadence: '/mo',
     audience: 'For personal exploration & everyday queries',
-    summary: 'Basic AI Chats & Standard Design Tips',
+    summary: '40 messages & 5 images per 12-hour window',
     features: [
-      'Basic AI Chats & Standard Design Tips',
-      'Room & exterior photo critique uploads',
-      'General coding, writing & daily Q&A',
-      'Saved local conversation history',
+      '40 text messages every 12 hours (rolling window)',
+      '5 image generations or uploads every 12 hours',
+      'General AI, Arch & Design, and Teacher Studio modes',
+      'Saved local conversation history & Smart Memory',
     ],
   },
   {
@@ -87,7 +123,7 @@ export const PRICING_TIERS: PricingTier[] = [
     summary: 'Unlimited Architectural & Interior Renders/Prompts + Priority Speed',
     highlighted: true,
     features: [
-      'Unlimited Architectural & Interior Renders/Prompts',
+      'Unlimited text messages, renders & photo uploads',
       'Priority Speed across multi-turn sessions',
       'Detailed material schedules & lighting layers',
       'High-resolution photo design breakdowns',
@@ -101,9 +137,9 @@ export const PRICING_TIERS: PricingTier[] = [
     audience: 'For architecture studios & commercial teams',
     summary: 'Full 3D Concept Blueprints, Commercial Design Suite & Early Access Features',
     features: [
+      'Unlimited chats, image renders & video previews',
       'Full 3D Concept Blueprints & spatial zoning',
       'Commercial Design Suite for multi-unit projects',
-      'Early Access Features & experimental workflows',
       'Priority architectural specification tables',
     ],
   },
@@ -119,8 +155,9 @@ export interface QuickStartPrompt {
     | 'movies'
     | 'health'
     | 'startup'
-    | 'exterior'
-    | 'interior'
+    | 'cooking'
+    | 'interior-exterior'
+    | 'colour'
     | 'floorplan'
     | 'landscape'
     | 'poetry'
@@ -160,22 +197,31 @@ export const QUICK_START_PROMPTS_BY_MODE: Record<AssistantMode, QuickStartPrompt
       greeting: 'What awesome idea or project are we brainstorming today?',
       category: 'startup',
     },
+    {
+      id: 'cooking-recipes',
+      title: 'Cooking & Recipes',
+      subtitle: 'Quick everyday meals, Indian & global dishes, swaps & kitchen tips',
+      greeting:
+        "Hungry or planning a meal? Tell me what ingredients you have or what dish you're craving, and let's cook something delicious! 🍳",
+      category: 'cooking',
+    },
   ],
   arch: [
     {
-      id: 'luxury-exterior-design',
-      title: 'Luxury Exterior Design',
-      subtitle: 'Modern villa facades, glass-wood elevations & curb appeal',
+      id: 'interior-exterior-design',
+      title: 'Interior & Exterior Design',
+      subtitle: 'Modern villa facades, contemporary rooms, ambient lighting & curb appeal',
       greeting:
-        'Tell me about your building or plot—what kind of exterior style do you have in mind?',
-      category: 'exterior',
+        'Which space are we designing today—an interior room, an exterior facade, or both? Tell me your preferred style! ✨',
+      category: 'interior-exterior',
     },
     {
-      id: 'modern-interior-design',
-      title: 'Modern Interior Design',
-      subtitle: 'Contemporary living rooms, ambient lighting & luxury decor',
-      greeting: 'Which room are we transforming today, and what vibe do you love?',
-      category: 'interior',
+      id: 'colour-selection',
+      title: 'Colour Selection',
+      subtitle: 'Wall paint palettes, exterior colour combos, Vastu tones & material finishes',
+      greeting:
+        "Tell me about your room or building and its natural lighting—let's pick the perfect colour palette! 🎨",
+      category: 'colour',
     },
     {
       id: '3d-floor-plans-vastu',

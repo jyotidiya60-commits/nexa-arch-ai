@@ -1,0 +1,251 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Global Safety Net (Default Deny) ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Hardened Global Helpers ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBoundedIdList(list) {
+      return list is list
+        && list.size() <= 4
+        && (list.size() == 0 || (list[0] is string && isValidId(list[0])));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 254 && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidImageDataUrl(url) {
+      return url is string
+        && url.size() >= 30
+        && url.size() <= 700000
+        && (
+          url[0:23] == 'data:image/jpeg;base64,'
+          || url[0:23] == 'data:image/webp;base64,'
+          || url[0:22] == 'data:image/png;base64,'
+        );
+    }
+
+    // ---------- Validation Blueprints (Anti-Update-Gap) ----------
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'specialty', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'specialty', 'photoUrl', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidEmail(data.email)
+        && data.email == request.auth.token.email
+        && data.specialty is string && data.specialty.size() <= 120
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatSession(data, userId, sessionId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == sessionId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, sessionId, messageId) {
+      return data.keys().hasAll(['id', 'sessionId', 'ownerId', 'role', 'content', 'orderMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'sessionId', 'ownerId', 'role', 'content', 'orderMs',
+          'requestKind', 'requestAspectRatio', 'isError', 'feedback',
+          'attachmentImageIds', 'generatedImageIds',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == messageId
+        && isValidId(data.sessionId)
+        && data.sessionId == sessionId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && (data.role == 'user' || data.role == 'assistant')
+        && data.content is string && data.content.size() <= 100000
+        && data.orderMs is number && data.orderMs >= 0
+        && (!('requestKind' in data) || (data.requestKind in ['text', 'image', 'video']))
+        && (!('requestAspectRatio' in data) || (data.requestAspectRatio in ['1:1', '16:9', '9:16']))
+        && (!('isError' in data) || data.isError is bool)
+        && (!('feedback' in data) || (data.feedback in ['like', 'dislike', 'none']))
+        && (!('attachmentImageIds' in data) || isValidBoundedIdList(data.attachmentImageIds))
+        && (!('generatedImageIds' in data) || isValidBoundedIdList(data.generatedImageIds))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoredImage(data, userId, imageId) {
+      return data.keys().hasAll(['id', 'ownerId', 'sessionId', 'kind', 'mimeType', 'dataUrl', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'sessionId', 'kind', 'name', 'prompt', 'mimeType', 'aspectRatio', 'dataUrl', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == imageId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.sessionId)
+        && (data.kind == 'generated' || data.kind == 'attachment')
+        && (!('name' in data) || (data.name is string && data.name.size() <= 200))
+        && (!('prompt' in data) || (data.prompt is string && data.prompt.size() <= 1000))
+        && (data.mimeType in ['image/webp', 'image/jpeg', 'image/png'])
+        && (!('aspectRatio' in data) || (data.aspectRatio in ['1:1', '16:9', '9:16']))
+        && isValidImageDataUrl(data.dataUrl)
+        && data.createdAt is timestamp;
+    }
+
+    // ---------- Private User Profile (PII Isolated to Owner) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'specialty', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // ---------- User Chat Sessions ----------
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidChatSession(incoming(), userId, sessionId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidChatSession(incoming(), userId, sessionId)
+          && existing().ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        // ---------- Messages Subcollection (Master Gate + Atomicity) ----------
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+
+          allow list: if isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+
+          allow create: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId)
+            && isOwner(userId)
+            && isValidChatMessage(incoming(), userId, sessionId, messageId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId))
+            && getAfter(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+
+          allow update: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId)
+            && isOwner(userId)
+            && isValidChatMessage(incoming(), userId, sessionId, messageId)
+            && existing().ownerId == request.auth.uid
+            && incoming().id == existing().id
+            && incoming().sessionId == existing().sessionId
+            && incoming().ownerId == existing().ownerId
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              // Action: Update assistant content / status / attached image refs
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'content', 'isError', 'generatedImageIds', 'attachmentImageIds',
+                'requestKind', 'requestAspectRatio', 'updatedAt'
+              ])
+              // Action: Toggle message feedback
+              || incoming().diff(existing()).affectedKeys().hasOnly(['feedback', 'updatedAt'])
+            );
+
+          allow delete: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // ---------- Compressed User Images (Generated & Attached) ----------
+      match /images/{imageId} {
+        allow get: if isValidId(userId) && isValidId(imageId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(imageId)
+          && isOwner(userId)
+          && isValidStoredImage(incoming(), userId, imageId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/sessions/$(incoming().sessionId))
+          && getAfter(/databases/$(database)/documents/users/$(userId)/sessions/$(incoming().sessionId)).data.ownerId == request.auth.uid;
+
+        // Images are immutable once stored; delete & recreate if replaced.
+        allow update: if false;
+
+        allow delete: if isValidId(userId) && isValidId(imageId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

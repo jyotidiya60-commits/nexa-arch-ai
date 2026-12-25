@@ -14,10 +14,13 @@ export interface MemoryItem {
 }
 
 export interface UserProfile {
+  uid?: string;
   name: string;
   email: string;
   specialty: string;
+  photoUrl?: string;
   isSignedIn: boolean;
+  cloudSynced?: boolean;
   planTier: PlanTierId;
   isVip?: boolean;
 }

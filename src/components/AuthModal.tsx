@@ -1,16 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
+import { signInWithPopup, type User } from 'firebase/auth';
 import {
   ArrowLeft,
   CheckCircle2,
-  Eye,
-  EyeOff,
-  HardDrive,
-  Lock,
+  Cloud,
+  Loader2,
   LogOut,
-  Mail,
-  User as UserIcon,
+  ShieldCheck,
   X,
 } from 'lucide-react';
+import { auth, googleProvider } from '../firebase';
 import type { UserProfile } from '../types/chat';
 import { NexaLogo } from './NexaLogo';
 
@@ -18,76 +17,72 @@ interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   onBackToHome: () => void;
-  onAuthenticate: (payload: { name: string; email: string; specialty: string }) => void;
+  onGoogleAuthenticated: (firebaseUser: User) => Promise<void> | void;
   currentUser?: UserProfile;
+  isCloudSyncing?: boolean;
+  cloudSyncError?: string | null;
   onSignOut?: () => void;
 }
 
-interface SavedLocalAccount {
-  name: string;
-  email: string;
-  specialty: string;
-  lastUsedAt: number;
+function GoogleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4.5 w-4.5 shrink-0" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.29 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.28a12 12 0 0 0 0 10.8l4.01-3.1z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.76 0 3.34.6 4.58 1.79l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75z"
+      />
+    </svg>
+  );
 }
 
-const LOCAL_ACCOUNTS_KEY = 'nexa_arch_profiles_v1';
-
-const SPECIALTY_OPTIONS = [
-  'Architecture & Urban Design',
-  'Interior Design',
-  'Exterior & Facade Design',
-  'Real Estate & Homeowner',
-  'Student & Exam Prep',
-  'Educator & Teacher',
-  'Software & General AI',
-];
-
-function loadSavedAccounts(): SavedLocalAccount[] {
-  try {
-    const raw = localStorage.getItem(LOCAL_ACCOUNTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as SavedLocalAccount[];
-    return Array.isArray(parsed)
-      ? parsed.filter((a) => typeof a?.email === 'string' && a.email.includes('@'))
-      : [];
-  } catch {
-    return [];
+function formatGoogleAuthError(err: unknown): string {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Sign-in window was closed before completing. Click the button again whenever you are ready.';
   }
-}
-
-function saveLocalAccount(account: SavedLocalAccount): void {
-  try {
-    const existing = loadSavedAccounts().filter(
-      (a) => a.email.toLowerCase() !== account.email.toLowerCase()
-    );
-    localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify([account, ...existing].slice(0, 6)));
-  } catch {
-    // Ignore storage write errors
+  if (code === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
   }
+  if (code === 'auth/unauthorized-domain') {
+    return 'This preview domain is not yet authorized in Firebase Auth. Please add this domain under Firebase Authentication → Settings → Authorized domains.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network error while connecting to Google. Check your connection and try again.';
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return 'Could not sign in with Google right now. Please try again.';
 }
 
 export function AuthModal({
   isOpen,
   onClose,
   onBackToHome,
-  onAuthenticate,
+  onGoogleAuthenticated,
   currentUser,
+  isCloudSyncing = false,
+  cloudSyncError = null,
   onSignOut,
 }: AuthModalProps) {
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [showSwitchForm, setShowSwitchForm] = useState(false);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [specialty, setSpecialty] = useState(SPECIALTY_OPTIONS[0]);
-  const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [savedAccounts, setSavedAccounts] = useState<SavedLocalAccount[]>([]);
 
   useEffect(() => {
     if (!isOpen) return;
-    setSavedAccounts(loadSavedAccounts());
-    setShowSwitchForm(false);
     setError(null);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -98,73 +93,22 @@ export function AuthModal({
 
   if (!isOpen) return null;
 
-  const isAlreadySignedIn = Boolean(currentUser?.isSignedIn) && !showSwitchForm;
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-
-    const trimmedEmail = email.trim().toLowerCase();
-    const trimmedName = name.trim();
-
-    if (!trimmedEmail || !trimmedEmail.includes('@') || !trimmedEmail.includes('.')) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
-    }
-
-    if (mode === 'signup' && trimmedName.length < 2) {
-      setError('Please enter your full name to create an account.');
-      return;
-    }
-
-    const matchedSaved = savedAccounts.find(
-      (a) => a.email.toLowerCase() === trimmedEmail
-    );
-
-    const derivedName =
-      mode === 'signup'
-        ? trimmedName
-        : matchedSaved?.name ||
-          trimmedEmail
-            .split('@')[0]
-            .replace(/[._-]+/g, ' ')
-            .replace(/\b\w/g, (c) => c.toUpperCase());
-
-    const resolvedSpecialty =
-      mode === 'signup' ? specialty : matchedSaved?.specialty || 'Nexa Arch Member';
-
-    saveLocalAccount({
-      name: derivedName,
-      email: trimmedEmail,
-      specialty: resolvedSpecialty,
-      lastUsedAt: Date.now(),
-    });
-
-    setPassword('');
-    onAuthenticate({
-      name: derivedName,
-      email: trimmedEmail,
-      specialty: resolvedSpecialty,
-    });
-    onClose();
-  };
-
-  const handleQuickSignIn = (account: SavedLocalAccount) => {
-    saveLocalAccount({ ...account, lastUsedAt: Date.now() });
-    onAuthenticate({
-      name: account.name,
-      email: account.email,
-      specialty: account.specialty,
-    });
-    onClose();
-  };
-
+  const isAlreadySignedIn = Boolean(currentUser?.isSignedIn && currentUser?.uid);
   const initial = (currentUser?.name?.trim()?.[0] || 'N').toUpperCase();
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      const credential = await signInWithPopup(auth, googleProvider);
+      await onGoogleAuthenticated(credential.user);
+      onClose();
+    } catch (err) {
+      setError(formatGoogleAuthError(err));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
     <div
@@ -199,9 +143,18 @@ export function AuthModal({
         {isAlreadySignedIn && currentUser ? (
           <div>
             <div className="flex items-center gap-3.5">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500 to-purple-600 text-lg font-bold text-white shadow-sm">
-                {initial}
-              </div>
+              {currentUser.photoUrl ? (
+                <img
+                  src={currentUser.photoUrl}
+                  alt={currentUser.name}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 shrink-0 rounded-2xl border border-slate-200 object-cover dark:border-slate-700"
+                />
+              ) : (
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500 to-purple-600 text-lg font-bold text-white shadow-sm">
+                  {initial}
+                </div>
+              )}
               <div className="min-w-0">
                 <h2
                   id="auth-modal-title"
@@ -233,22 +186,36 @@ export function AuthModal({
                     : 'Studio Plan'}
                 </span>
               </div>
-              <div className="flex items-start gap-2 border-t border-slate-200 pt-2.5 text-[11px] leading-relaxed text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                <HardDrive className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <div className="flex items-start gap-2 border-t border-slate-200 pt-2.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                <Cloud
+                  className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                    isCloudSyncing
+                      ? 'animate-pulse text-sky-500'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                />
                 <span>
-                  Your profile, chat history, saved images, and 12-hour usage limits are stored
-                  persistently in this browser.
+                  {isCloudSyncing
+                    ? 'Syncing your chats and generated images with Cloud Firestore...'
+                    : 'Cloud Sync active — your chats, messages, and generated images automatically load whenever you sign in on any device.'}
                 </span>
               </div>
+              {cloudSyncError && (
+                <p className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300">
+                  {cloudSyncError}
+                </p>
+              )}
             </div>
 
             <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
               <button
                 type="button"
-                onClick={() => setShowSwitchForm(true)}
-                className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-200 dark:hover:border-sky-500/50 cursor-pointer"
+                disabled={isSubmitting}
+                onClick={handleGoogleSignIn}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 disabled:opacity-50 dark:border-slate-700 dark:bg-[#111827] dark:text-slate-200 dark:hover:border-sky-500/50 cursor-pointer"
               >
-                Switch Account
+                {isSubmitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GoogleIcon />}
+                <span>Switch Google Account</span>
               </button>
               {onSignOut && (
                 <button
@@ -274,199 +241,59 @@ export function AuthModal({
                   id="auth-modal-title"
                   className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50"
                 >
-                  {mode === 'signin' ? 'Sign in to Nexa Arch AI' : 'Create your studio account'}
+                  Sign in to Nexa Arch AI
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Keep your profile, chats, and saved images in this browser
+                  Sync your chats &amp; generated images across every device
                 </p>
               </div>
             </div>
 
-            {savedAccounts.length > 0 && mode === 'signin' && (
-              <div className="mt-4">
-                <p className="mb-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  Continue with saved profile
-                </p>
-                <div className="space-y-1.5">
-                  {savedAccounts.slice(0, 2).map((acct) => (
-                    <button
-                      key={acct.email}
-                      type="button"
-                      onClick={() => handleQuickSignIn(acct)}
-                      className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left transition-colors hover:border-sky-400 hover:bg-sky-50/60 dark:border-slate-800 dark:bg-[#111827] dark:hover:border-sky-500/50 dark:hover:bg-[#172236] cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-600 text-xs font-bold text-white">
-                          {(acct.name[0] || 'U').toUpperCase()}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-                            {acct.name}
-                          </p>
-                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                            {acct.email}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-medium text-sky-700 dark:text-sky-300 shrink-0">
-                        Continue
-                      </span>
-                    </button>
-                  ))}
-                </div>
+            <div className="mt-5 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-[#111827] dark:text-slate-300">
+              <div className="flex items-start gap-2.5">
+                <Cloud className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span>
+                  Your complete chat history, messages, and generated images are automatically
+                  saved to your private cloud account.
+                </span>
               </div>
+              <div className="flex items-start gap-2.5">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  Switch from phone to laptop anytime — sign in with the same Google account and
+                  pick up right where you left off.
+                </span>
+              </div>
+            </div>
+
+            {error && (
+              <p className="mt-4 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300">
+                {error}
+              </p>
             )}
 
-            {/* Mode Switcher */}
-            <div className="mt-5 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#111827]">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signin');
-                  setError(null);
-                }}
-                className={`rounded-lg py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  mode === 'signin'
-                    ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-800 dark:text-sky-300'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('signup');
-                  setError(null);
-                }}
-                className={`rounded-lg py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  mode === 'signup'
-                    ? 'bg-white text-sky-700 shadow-sm dark:bg-slate-800 dark:text-sky-300'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                }`}
-              >
-                Sign Up
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
-              {mode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="auth-name"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Full Name
-                  </label>
-                  <div className="relative mt-1.5">
-                    <UserIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
-                    <input
-                      id="auth-name"
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="Aarav Mehta"
-                      className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-sky-500/70 focus:bg-white dark:border-slate-800 dark:bg-[#111827] dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-[#0f172a]"
-                    />
-                  </div>
-                </div>
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={isSubmitting}
+              className="mt-5 inline-flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 shadow-sm transition-all hover:border-sky-400 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-[#131c31] dark:text-slate-100 dark:hover:border-sky-500/60 dark:hover:bg-[#18233d] cursor-pointer"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-4.5 w-4.5 animate-spin text-sky-500" />
+                  <span>Connecting to Google...</span>
+                </>
+              ) : (
+                <>
+                  <GoogleIcon />
+                  <span>Continue with Google</span>
+                </>
               )}
+            </button>
 
-              <div>
-                <label
-                  htmlFor="auth-email"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                >
-                  Email Address
-                </label>
-                <div className="relative mt-1.5">
-                  <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
-                  <input
-                    id="auth-email"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-9 pr-3 text-sm text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-sky-500/70 focus:bg-white dark:border-slate-800 dark:bg-[#111827] dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-[#0f172a]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="auth-password"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                >
-                  Password
-                </label>
-                <div className="relative mt-1.5">
-                  <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
-                  <input
-                    id="auth-password"
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="w-full rounded-xl border border-slate-300 bg-slate-50 py-2.5 pl-9 pr-10 text-sm text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-sky-500/70 focus:bg-white dark:border-slate-800 dark:bg-[#111827] dark:text-slate-100 dark:placeholder-slate-500 dark:focus:bg-[#0f172a]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              {mode === 'signup' && (
-                <div>
-                  <label
-                    htmlFor="auth-specialty"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Primary Focus
-                  </label>
-                  <select
-                    id="auth-specialty"
-                    value={specialty}
-                    onChange={(e) => setSpecialty(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-sky-500/70 focus:bg-white dark:border-slate-800 dark:bg-[#111827] dark:text-slate-100"
-                  >
-                    {SPECIALTY_OPTIONS.map((opt) => (
-                      <option
-                        key={opt}
-                        value={opt}
-                        className="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100"
-                      >
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {error && (
-                <p className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300">
-                  {error}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="mt-2 w-full rounded-xl bg-gradient-to-r from-sky-500 to-purple-600 px-4 py-2.5 text-sm font-semibold text-white shadow-[0_8px_22px_rgba(56,189,248,0.22)] transition-all hover:from-sky-400 hover:to-purple-500 cursor-pointer"
-              >
-                {mode === 'signin' ? 'Sign In' : 'Create Account'}
-              </button>
-            </form>
-
-            <p className="mt-4 flex items-start gap-2 rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500 dark:border-slate-800 dark:bg-[#111827] dark:text-slate-400">
-              <HardDrive className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-              <span>
-                Saved locally in this browser — your chats, generated images, and 12-hour usage
-                limits persist across refreshes. Passwords are never stored.
-              </span>
+            <p className="mt-4 text-center text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              You can also continue using Nexa Arch AI as a guest in this browser — sign in with
+              Google anytime to save your sessions to the cloud.
             </p>
           </>
         )}

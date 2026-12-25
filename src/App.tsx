@@ -1,4 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut as firebaseSignOut, type User as FirebaseUser } from 'firebase/auth';
+import { auth } from './firebase';
+import {
+  clearAllUserChatsInCloud,
+  deleteSessionFromCloud,
+  ensureCloudUserProfile,
+  loadAllUserSessionsFromCloud,
+  resetCloudSyncCache,
+  syncSessionToCloud,
+  updateMessageFeedbackInCloud,
+} from './utils/cloudSync';
 import { AdminSettingsPage } from './components/AdminSettingsPage';
 import { AuthModal } from './components/AuthModal';
 import {
@@ -50,6 +61,7 @@ import {
   hydrateSessionsFromStorage,
   pruneOrphanedMedia,
 } from './utils/mediaStore';
+import { detectImageGenerationIntent } from './utils/imageIntent';
 
 const SESSIONS_STORAGE_KEY = 'nexa_arch_sessions_v1';
 const ACTIVE_SESSION_STORAGE_KEY = 'nexa_arch_active_session_v1';
@@ -475,6 +487,13 @@ export default function App() {
     }
     return 'general';
   });
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const hydratedCloudUidRef = useRef<string | null>(null);
+  const lastSyncedSignatureRef = useRef<string>('');
+  const lastSessionIdRef = useRef<string>('');
 
   useEffect(() => {
     const onPopState = () => setIsAdminRoute(isAdminSettingsPath());
@@ -1174,7 +1193,16 @@ export default function App() {
             prompt,
             aspectRatio: chosenRatio,
             mode: chosenMode,
-            images: images.map((img) => ({ mimeType: img.mimeType, data: img.data })),
+            images: images
+              .map((img) => {
+                const rawData =
+                  img.data ||
+                  (img.previewUrl?.includes(',') ? img.previewUrl.split(',')[1] : '');
+                return rawData
+                  ? { mimeType: img.mimeType || 'image/png', data: rawData }
+                  : null;
+              })
+              .filter((x): x is { mimeType: string; data: string } => Boolean(x)),
             memories: activeMemories.map((m) => m.fact),
             planTier: effectivePlanTier,
           }),
@@ -1231,7 +1259,7 @@ export default function App() {
                             renderStatus: undefined,
                             content:
                               data.text ||
-                              'I cannot respond to inappropriate or vulgar content. Please ask a respectful question.',
+                              "I'm sorry, I can't help with that request. Feel free to rephrase it or ask me about something else — I'd be happy to help.",
                           }
                         : m
                     ),
@@ -1509,7 +1537,7 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            prompt: `${cleanPrompt}, photorealistic, cinematic lighting, sharp focus, rich detail`,
+            prompt: cleanPrompt,
             aspectRatio,
           }),
         });
@@ -1657,7 +1685,7 @@ export default function App() {
                             isGeneratingVideo: false,
                             content:
                               data.text ||
-                              'I cannot respond to inappropriate or vulgar content. Please ask a respectful question.',
+                              "I'm sorry, I can't help with that request. Feel free to rephrase it or ask me about something else — I'd be happy to help.",
                           }
                         : m
                     ),
@@ -1796,7 +1824,15 @@ export default function App() {
       if (!activeSession) return false;
 
       const isVideoRequest = Boolean(options?.generateVideoMode);
-      const isImageRequest = !isVideoRequest && Boolean(options?.generateImageMode);
+      const detectedImage =
+        !isVideoRequest && options?.generateImageMode === undefined
+          ? detectImageGenerationIntent(text, { hasAttachments: images.length > 0 })
+          : null;
+      const isImageRequest =
+        !isVideoRequest &&
+        (options?.generateImageMode === true || Boolean(detectedImage?.isImageRequest));
+      const resolvedImageRatio: ImageAspectRatio =
+        options?.imageAspectRatio || detectedImage?.suggestedAspectRatio || '1:1';
       const imageCost = (isImageRequest ? 1 : 0) + images.length;
       const textCost = isImageRequest || isVideoRequest ? 0 : 1;
 
@@ -1826,7 +1862,7 @@ export default function App() {
         content: '',
         createdAt: now,
         requestKind: isVideoRequest ? 'video' : isImageRequest ? 'image' : 'text',
-        requestAspectRatio: isImageRequest ? options?.imageAspectRatio || '1:1' : undefined,
+        requestAspectRatio: isImageRequest ? resolvedImageRatio : undefined,
         isGeneratingImage: isImageRequest || undefined,
         isGeneratingVideo: isVideoRequest || undefined,
       };
@@ -1860,7 +1896,7 @@ export default function App() {
         });
       } else if (isImageRequest) {
         void generateImageReply(activeSession.id, text, images, assistantMsg.id, {
-          aspectRatio: options?.imageAspectRatio || '1:1',
+          aspectRatio: resolvedImageRatio,
           modeOverride: options?.modeOverride || assistantMode,
         });
       } else {
@@ -2049,8 +2085,14 @@ export default function App() {
     const fresh = createEmptySession();
     setSessions([fresh]);
     setActiveSessionId(fresh.id);
+    lastSyncedSignatureRef.current = '';
     void clearAllStoredMedia();
-  }, [handleStopStreaming]);
+    if (firebaseUser?.uid) {
+      void clearAllUserChatsInCloud(firebaseUser.uid).catch((err) => {
+        setCloudSyncError(err instanceof Error ? err.message : 'Failed to clear cloud chats.');
+      });
+    }
+  }, [firebaseUser?.uid, handleStopStreaming]);
 
   const handleSelectSession = useCallback(
     (id: string) => {
@@ -2082,8 +2124,13 @@ export default function App() {
         void pruneOrphanedMedia(remaining);
         return remaining;
       });
+      if (firebaseUser?.uid) {
+        void deleteSessionFromCloud(firebaseUser.uid, id).catch((err) => {
+          setCloudSyncError(err instanceof Error ? err.message : 'Failed to delete cloud session.');
+        });
+      }
     },
-    [activeSessionId, handleStopStreaming]
+    [activeSessionId, firebaseUser?.uid, handleStopStreaming]
   );
 
   const handleMessageFeedback = useCallback(
@@ -2101,64 +2148,199 @@ export default function App() {
             : s
         )
       );
+      if (firebaseUser?.uid) {
+        void updateMessageFeedbackInCloud(
+          firebaseUser.uid,
+          activeSession.id,
+          messageId,
+          feedback
+        ).catch(() => {
+          // Non-blocking feedback sync
+        });
+      }
     },
-    [activeSession]
+    [activeSession, firebaseUser?.uid]
   );
 
-  const handleAuthenticate = (payload: { name: string; email: string; specialty: string }) => {
-    setUser((prev) => ({
-      ...prev,
-      name: payload.name,
-      email: payload.email,
-      specialty: payload.specialty,
-      isSignedIn: true,
-    }));
+  const hydrateCloudAccount = useCallback(
+    async (fbUser: FirebaseUser) => {
+      if (!fbUser?.uid || hydratedCloudUidRef.current === fbUser.uid) return;
+      hydratedCloudUidRef.current = fbUser.uid;
+      setIsCloudSyncing(true);
+      setCloudSyncError(null);
+      resetCloudSyncCache();
 
-    const normalizedEmail = payload.email.trim().toLowerCase();
-    if (normalizedEmail) {
-      fetch('/api/vip/check-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normalizedEmail }),
-      })
-        .then(async (resp) => {
-          if (!resp.ok) return null;
-          const parsed = await safeReadJson<{ isVip?: boolean }>(resp);
-          return parsed.ok ? parsed.data : null;
+      try {
+        const profile = await ensureCloudUserProfile(fbUser, user.specialty || 'Architecture & Design');
+        setUser((prev) => ({
+          ...prev,
+          uid: fbUser.uid,
+          name: profile.name,
+          email: profile.email,
+          specialty: profile.specialty,
+          photoUrl: profile.photoUrl,
+          isSignedIn: true,
+          cloudSynced: true,
+        }));
+
+        const normalizedEmail = profile.email.trim().toLowerCase();
+        if (normalizedEmail) {
+          fetch('/api/vip/check-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: normalizedEmail }),
+          })
+            .then(async (resp) => {
+              if (!resp.ok) return null;
+              const parsed = await safeReadJson<{ isVip?: boolean }>(resp);
+              return parsed.ok ? parsed.data : null;
+            })
+            .then((data: { isVip?: boolean } | null) => {
+              if (data?.isVip) {
+                setUser((prev) => ({
+                  ...prev,
+                  planTier: 'advanced',
+                  isVip: true,
+                }));
+              }
+            })
+            .catch(() => {
+              // Non-blocking VIP email verification
+            });
+        }
+
+        const profileFacts: Array<{ fact: string; category: MemoryCategory }> = [];
+        if (profile.name.trim()) {
+          profileFacts.push({ fact: `Name: ${profile.name.trim()}`, category: 'profile' });
+        }
+        if (profile.specialty.trim()) {
+          profileFacts.push({ fact: `Focus: ${profile.specialty.trim()}`, category: 'profile' });
+        }
+        if (profileFacts.length > 0) {
+          mergeMemoryFacts(profileFacts, { source: 'profile' });
+        }
+
+        const cloudSessions = await loadAllUserSessionsFromCloud(fbUser.uid);
+        const cloudIds = new Set(cloudSessions.map((s) => s.id));
+        const unsyncedLocal = sessionsRef.current.filter(
+          (s) => s.messages.length > 0 && !cloudIds.has(s.id) && !deletedSessionIdsRef.current.has(s.id)
+        );
+
+        const merged = [...cloudSessions, ...unsyncedLocal].sort((a, b) => b.updatedAt - a.updatedAt);
+
+        if (merged.length > 0) {
+          setSessions(merged);
+          setActiveSessionId((curr) =>
+            curr && merged.some((s) => s.id === curr) ? curr : merged[0].id
+          );
+        }
+
+        // Upload any pre-existing non-empty guest sessions from this browser to the user's cloud account
+        for (const localSession of unsyncedLocal.slice(0, 10)) {
+          await syncSessionToCloud(fbUser.uid, localSession);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to sync with Cloud Firestore.';
+        setCloudSyncError(msg.length > 220 ? 'Could not sync with Cloud Firestore right now.' : msg);
+        hydratedCloudUidRef.current = null;
+      } finally {
+        setIsCloudSyncing(false);
+      }
+    },
+    [mergeMemoryFacts, user.specialty]
+  );
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
+      if (fbUser) {
+        void hydrateCloudAccount(fbUser);
+      } else {
+        hydratedCloudUidRef.current = null;
+        resetCloudSyncCache();
+        setCloudSyncError(null);
+      }
+    });
+    return unsubscribe;
+  }, [hydrateCloudAccount]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid || hydratedCloudUidRef.current !== firebaseUser.uid) {
+      return;
+    }
+    if (isStreaming || !activeSession || activeSession.messages.length === 0) return;
+
+    const hasPendingMedia = activeSession.messages.some(
+      (m) => m.isGeneratingImage || m.isGeneratingVideo
+    );
+    if (hasPendingMedia) return;
+
+    const lastMsg = activeSession.messages[activeSession.messages.length - 1];
+    const sig = [
+      activeSession.id,
+      activeSession.title,
+      activeSession.messages.length,
+      lastMsg?.id || '',
+      lastMsg?.content?.length || 0,
+      lastMsg?.generatedImages?.length || 0,
+      lastMsg?.images?.length || 0,
+      lastMsg?.isError ? 'err' : 'ok',
+    ].join('|');
+
+    if (sig === lastSyncedSignatureRef.current && lastSessionIdRef.current === activeSession.id) {
+      return;
+    }
+
+    const sessionSnapshot = activeSession;
+    const uidSnapshot = firebaseUser.uid;
+    const timer = window.setTimeout(() => {
+      setIsCloudSyncing(true);
+      void syncSessionToCloud(uidSnapshot, sessionSnapshot)
+        .then(() => {
+          lastSyncedSignatureRef.current = sig;
+          lastSessionIdRef.current = sessionSnapshot.id;
+          setCloudSyncError(null);
         })
-        .then((data: { isVip?: boolean } | null) => {
-          if (data?.isVip) {
-            setUser((prev) => ({
-              ...prev,
-              planTier: 'advanced',
-              isVip: true,
-            }));
-          }
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
+          setCloudSyncError(msg.length > 220 ? 'Cloud sync failed. Check Firestore rules.' : msg);
         })
-        .catch(() => {
-          // Non-blocking VIP email verification
+        .finally(() => {
+          setIsCloudSyncing(false);
         });
-    }
+    }, 1000);
 
-    const profileFacts: Array<{ fact: string; category: MemoryCategory }> = [];
-    if (payload.name.trim()) {
-      profileFacts.push({ fact: `Name: ${payload.name.trim()}`, category: 'profile' });
-    }
-    if (payload.specialty.trim()) {
-      profileFacts.push({ fact: `Focus: ${payload.specialty.trim()}`, category: 'profile' });
-    }
-    if (profileFacts.length > 0) {
-      mergeMemoryFacts(profileFacts, { source: 'profile' });
-    }
-  };
+    return () => window.clearTimeout(timer);
+  }, [activeSession, authReady, firebaseUser?.uid, isStreaming]);
 
-  const handleSignOut = () => {
+  const handleGoogleAuthenticated = useCallback(
+    async (fbUser: FirebaseUser) => {
+      setFirebaseUser(fbUser);
+      await hydrateCloudAccount(fbUser);
+    },
+    [hydrateCloudAccount]
+  );
+
+  const handleSignOut = async () => {
+    handleStopStreaming();
+    try {
+      await firebaseSignOut(auth);
+    } catch {
+      // Proceed with local sign-out even if remote sign-out fails
+    }
+    hydratedCloudUidRef.current = null;
+    lastSyncedSignatureRef.current = '';
+    lastSessionIdRef.current = '';
+    resetCloudSyncCache();
+    setFirebaseUser(null);
+    setCloudSyncError(null);
     setMemories((prev) => prev.filter((item) => item.source !== 'profile'));
-    setUser((prev) => ({
-      ...DEFAULT_USER,
-      planTier: prev.planTier,
-      isVip: prev.isVip,
-    }));
+    const fresh = createEmptySession();
+    setSessions([fresh]);
+    setActiveSessionId(fresh.id);
+    void clearAllStoredMedia();
+    setUser(DEFAULT_USER);
   };
 
   const handleSelectPlan = (plan: PlanTierId) => {
@@ -2280,8 +2462,10 @@ export default function App() {
         isOpen={isAuthOpen}
         onClose={() => setIsAuthOpen(false)}
         onBackToHome={handleBackToHome}
-        onAuthenticate={handleAuthenticate}
+        onGoogleAuthenticated={handleGoogleAuthenticated}
         currentUser={user}
+        isCloudSyncing={isCloudSyncing}
+        cloudSyncError={cloudSyncError}
         onSignOut={handleSignOut}
       />
 

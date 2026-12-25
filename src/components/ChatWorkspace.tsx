@@ -19,6 +19,7 @@ import {
   Copy,
   Download,
   Feather,
+  FileText,
   Film,
   FlaskConical,
   GraduationCap,
@@ -29,7 +30,9 @@ import {
   MicOff,
   Palette,
   PanelLeftOpen,
+  Paperclip,
   PenTool,
+  Plus,
   RotateCcw,
   Share2,
   Sparkles,
@@ -59,8 +62,10 @@ import {
   type UsageLog,
 } from '../utils/rateLimits';
 import { sanitizeErrorMessage, stripFoodTokens } from '../utils/apiHelpers';
+import { detectImageGenerationIntent } from '../utils/imageIntent';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { NexaLogo } from './NexaLogo';
+import { SketchModal } from './SketchModal';
 import { VideoPreviewCard } from './VideoPreviewCard';
 
 interface SpeechRecognitionAlternativeLike {
@@ -447,29 +452,61 @@ export function ChatWorkspace({
   const [isListening, setIsListening] = useState(false);
   const [isImageGenMode, setIsImageGenMode] = useState(false);
   const [imageAspectRatio, setImageAspectRatio] = useState<ImageAspectRatio>('1:1');
-  const [isVideoSoonOpen, setIsVideoSoonOpen] = useState(false);
+  const [autoImageSuppressed, setAutoImageSuppressed] = useState(false);
+  const [manualRatioOverride, setManualRatioOverride] = useState<ImageAspectRatio | null>(null);
+  const [isPlusMenuOpen, setIsPlusMenuOpen] = useState(false);
+  const [isSketchModalOpen, setIsSketchModalOpen] = useState(false);
+  const [attachedFiles, setAttachedFiles] = useState<
+    Array<{ id: string; name: string; content: string; size: number }>
+  >([]);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachFileInputRef = useRef<HTMLInputElement>(null);
+  const plusMenuContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollContainerRef = useRef<HTMLElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const isAutoScrollPinnedRef = useRef(true);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
+  const autoImageIntent =
+    !isImageGenMode && !autoImageSuppressed
+      ? detectImageGenerationIntent(input, { hasAttachments: attachments.length > 0 })
+      : { isImageRequest: false };
+  const effectiveImageGenMode = isImageGenMode || autoImageIntent.isImageRequest;
+  const resolvedImageRatio: ImageAspectRatio =
+    manualRatioOverride || autoImageIntent.suggestedAspectRatio || imageAspectRatio;
+
   useEffect(() => {
     setIsImageGenMode(false);
+    setAutoImageSuppressed(false);
+    setManualRatioOverride(null);
+    setIsPlusMenuOpen(false);
+    setAttachedFiles([]);
   }, [activeSessionId, assistantMode]);
 
   useEffect(() => {
-    if (!isVideoSoonOpen) return;
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setIsVideoSoonOpen(false);
+    if (!isPlusMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        plusMenuContainerRef.current &&
+        !plusMenuContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsPlusMenuOpen(false);
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isVideoSoonOpen]);
+    const handleEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setIsPlusMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [isPlusMenuOpen]);
 
   const quota = computeUsageQuota(usageLog, user, now);
   const shouldTickCountdown =
@@ -544,7 +581,7 @@ export function ChatWorkspace({
     let maxAddable = 4 - attachments.length;
     if (!currentQuota.isUnlimited) {
       const remainingTotal = currentQuota.image.remaining ?? 0;
-      const reserveForGen = isImageGenMode ? 1 : 0;
+      const reserveForGen = effectiveImageGenMode ? 1 : 0;
       const remainingForUploads = Math.max(0, remainingTotal - reserveForGen - attachments.length);
       if (remainingForUploads <= 0) {
         onTriggerLimitAlert({
@@ -553,7 +590,7 @@ export function ChatWorkspace({
             remainingTotal === 0
               ? `You've used all ${FREE_IMAGE_LIMIT} free image generations & uploads for this 12-hour window.`
               : `You have ${remainingTotal} image slot${remainingTotal === 1 ? '' : 's'} left in your 12-hour window${
-                  isImageGenMode ? ' (1 reserved for Generate Image)' : ''
+                  effectiveImageGenMode ? ' (1 reserved for image generation)' : ''
                 }.`,
           resetAt: currentQuota.image.resetAt,
         });
@@ -657,33 +694,151 @@ export function ChatWorkspace({
     }
   };
 
+  const handleAttachSketch = (image: AttachmentImage) => {
+    const currentQuota = computeUsageQuota(usageLog, user, Date.now());
+    if (!currentQuota.isUnlimited) {
+      const remainingTotal = currentQuota.image.remaining ?? 0;
+      const reserveForGen = effectiveImageGenMode ? 1 : 0;
+      if (remainingTotal - reserveForGen - attachments.length <= 0) {
+        onTriggerLimitAlert({
+          type: 'image',
+          message:
+            remainingTotal === 0
+              ? `You've used all ${FREE_IMAGE_LIMIT} free image generations & uploads for this 12-hour window.`
+              : `You have ${remainingTotal} image slot${remainingTotal === 1 ? '' : 's'} left in your 12-hour window.`,
+          resetAt: currentQuota.image.resetAt,
+        });
+        return;
+      }
+    }
+    if (attachments.length >= 4) {
+      setVoiceNotice('You can attach up to 4 images or sketches per message.');
+      return;
+    }
+    setVoiceNotice(null);
+    setAttachments((prev) => [...prev, image].slice(0, 4));
+    textareaRef.current?.focus();
+  };
+
+  const handleAttachGenericFiles = async (e: ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+
+    const files = Array.from(fileList);
+    e.target.value = '';
+
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    const otherFiles = files.filter((f) => !f.type.startsWith('image/'));
+
+    if (imageFiles.length > 0) {
+      const dataTransfer = new DataTransfer();
+      imageFiles.forEach((f) => dataTransfer.items.add(f));
+      await handleFiles(dataTransfer.files);
+    }
+
+    if (otherFiles.length === 0) return;
+
+    const TEXT_EXT_REGEX =
+      /\.(txt|md|markdown|csv|tsv|json|xml|ya?ml|js|jsx|mjs|cjs|ts|tsx|py|java|c|cc|cpp|h|hpp|cs|go|rs|php|rb|sql|html?|css|scss|log|env|ini|toml|sh)$/i;
+    const MAX_FILE_BYTES = 24_000;
+    const remainingSlots = Math.max(0, 4 - attachedFiles.length);
+
+    if (remainingSlots === 0) {
+      setVoiceNotice('You can attach up to 4 files per message.');
+      return;
+    }
+
+    const added: Array<{ id: string; name: string; content: string; size: number }> = [];
+    const skipped: string[] = [];
+
+    for (const file of otherFiles.slice(0, remainingSlots)) {
+      const isText = file.type.startsWith('text/') || file.type === 'application/json' || TEXT_EXT_REGEX.test(file.name);
+      if (!isText) {
+        skipped.push(file.name);
+        continue;
+      }
+      try {
+        const rawText = await file.text();
+        const trimmedContent =
+          rawText.length > MAX_FILE_BYTES
+            ? `${rawText.slice(0, MAX_FILE_BYTES)}\n\n... [truncated — file exceeds 24 KB]`
+            : rawText;
+        added.push({
+          id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name,
+          content: trimmedContent,
+          size: file.size,
+        });
+      } catch {
+        skipped.push(file.name);
+      }
+    }
+
+    if (added.length > 0) {
+      setAttachedFiles((prev) => [...prev, ...added].slice(0, 4));
+    }
+
+    if (skipped.length > 0) {
+      setVoiceNotice(
+        `Could not read ${skipped.join(', ')}. Attach images or text/code/CSV/JSON files.`
+      );
+    } else if (added.length > 0) {
+      setVoiceNotice(null);
+    }
+  };
+
   const submitCurrent = () => {
     if (isStreaming) return;
     const trimmed = input.trim();
-    if (!trimmed && attachments.length === 0) return;
+    if (!trimmed && attachments.length === 0 && attachedFiles.length === 0) return;
 
     if (isListening) {
       recognitionRef.current?.stop();
       setIsListening(false);
     }
 
-    const promptText =
+    setIsPlusMenuOpen(false);
+
+    const fileBlock =
+      attachedFiles.length > 0
+        ? attachedFiles
+            .map((f) => `Attached file: **${f.name}**\n\`\`\`\n${f.content}\n\`\`\``)
+            .join('\n\n')
+        : '';
+
+    const baseText =
       trimmed ||
-      (isImageGenMode
-        ? 'Generate a refined architectural visualization based on this reference.'
-        : 'Analyze this architectural or interior photo and provide detailed design improvements.');
+      (attachments.length > 0
+        ? isImageGenMode
+          ? 'Refine and enhance this attached image while preserving its original subject and features.'
+          : 'Analyze this attached image or sketch and provide helpful, detailed feedback.'
+        : 'Please review and summarize the attached file(s).');
+
+    const promptText = fileBlock ? `${baseText}\n\n${fileBlock}` : baseText;
+
+    const submittedImageMode: boolean | undefined = isImageGenMode
+      ? true
+      : autoImageSuppressed || !trimmed || attachedFiles.length > 0
+      ? false
+      : undefined;
 
     isAutoScrollPinnedRef.current = true;
     const accepted = onSendMessage(promptText, attachments, {
-      generateImageMode: isImageGenMode,
-      imageAspectRatio,
+      generateImageMode: submittedImageMode,
+      imageAspectRatio:
+        manualRatioOverride ||
+        autoImageIntent.suggestedAspectRatio ||
+        (isImageGenMode ? imageAspectRatio : undefined),
       generateVideoMode: false,
     });
     if (accepted) {
       setInput('');
       setAttachments([]);
+      setAttachedFiles([]);
       setVoiceNotice(null);
       setIsImageGenMode(false);
+      setAutoImageSuppressed(false);
+      setManualRatioOverride(null);
     }
   };
 
@@ -1315,13 +1470,13 @@ export function ChatWorkspace({
         <div className="mx-auto max-w-3xl">
           {(() => {
             const passiveLimit: RateLimitAlert | null = !quota.isUnlimited
-              ? isImageGenMode && quota.image.isExceeded
+              ? effectiveImageGenMode && quota.image.isExceeded
                 ? {
                     type: 'image',
                     message: `You've used all ${FREE_IMAGE_LIMIT} free image generations & uploads for this 12-hour window.`,
                     resetAt: quota.image.resetAt,
                   }
-                : !isImageGenMode && quota.text.isExceeded
+                : !effectiveImageGenMode && quota.text.isExceeded
                 ? {
                     type: 'text',
                     message: `You've reached your limit of ${FREE_TEXT_LIMIT} free messages for this 12-hour window.`,
@@ -1413,14 +1568,32 @@ export function ChatWorkspace({
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-200 bg-white/95 p-2.5 shadow-[0_8px_30px_rgba(15,23,42,0.08)] backdrop-blur-xl transition-colors focus-within:border-sky-400 focus-within:shadow-[0_10px_32px_rgba(14,165,233,0.12)] dark:border-slate-800 dark:bg-[#0B1020]/95 dark:shadow-[0_12px_40px_rgba(0,0,0,0.5)] dark:focus-within:border-sky-500/60 dark:focus-within:shadow-[0_0_28px_rgba(56,189,248,0.14)]">
-            {/* Attached Photo Thumbnails */}
-            {attachments.length > 0 && (
-              <div className="mb-2.5 flex flex-wrap gap-2 px-1.5 pt-1">
+          <div className="relative rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-[0_8px_30px_rgba(15,23,42,0.08)] backdrop-blur-xl transition-colors focus-within:border-sky-400 focus-within:shadow-[0_10px_32px_rgba(14,165,233,0.12)] dark:border-slate-800 dark:bg-[#0B1020]/95 dark:shadow-[0_12px_40px_rgba(0,0,0,0.5)] dark:focus-within:border-sky-500/60 dark:focus-within:shadow-[0_0_28px_rgba(56,189,248,0.14)]">
+            {/* Hidden File Inputs */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <input
+              ref={attachFileInputRef}
+              type="file"
+              accept="image/*,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.yaml,.yml,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.cs,.go,.rs,.php,.rb,.sql,.html,.css,.scss,.log,.ini,.toml,.sh"
+              multiple
+              onChange={handleAttachGenericFiles}
+              className="hidden"
+            />
+
+            {/* Attached Photo / Sketch Thumbnails & File Chips */}
+            {(attachments.length > 0 || attachedFiles.length > 0) && (
+              <div className="mb-2 flex flex-wrap items-center gap-2 px-1.5 pt-1">
                 {attachments.map((att) => (
                   <div
                     key={att.id}
-                    className="group relative h-16 w-16 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-900"
+                    className="group relative h-14 w-14 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-slate-900"
                   >
                     <img
                       src={att.previewUrl}
@@ -1440,15 +1613,40 @@ export function ChatWorkspace({
                     </button>
                   </div>
                 ))}
+                {attachedFiles.map((file) => (
+                  <div
+                    key={file.id}
+                    className="inline-flex max-w-[220px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-[#131b30] dark:text-slate-200"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span className="truncate font-medium" title={file.name}>
+                      {file.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachedFiles((prev) => prev.filter((item) => item.id !== file.id))
+                      }
+                      className="ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-slate-400 hover:bg-rose-500/15 hover:text-rose-500 cursor-pointer"
+                      aria-label={`Remove ${file.name}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 
             {/* Image Generation Inline Aspect Ratio Selector */}
-            {isImageGenMode && (
+            {effectiveImageGenMode && (
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200/90 bg-sky-50/85 px-3 py-1.5 text-[11px] dark:border-sky-500/35 dark:bg-[#101c2e]">
                 <div className="flex items-center gap-1.5 font-medium text-sky-900 dark:text-sky-200">
                   <Wand2 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                  <span>Image Mode · Auto-HD Prompt</span>
+                  <span>
+                    {isImageGenMode
+                      ? 'Image Mode · Auto-HD Prompt'
+                      : 'Auto-detected Image · Auto-HD Prompt'}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <div
@@ -1466,10 +1664,13 @@ export function ChatWorkspace({
                       <button
                         key={opt.value}
                         type="button"
-                        onClick={() => setImageAspectRatio(opt.value)}
-                        aria-pressed={imageAspectRatio === opt.value}
+                        onClick={() => {
+                          setImageAspectRatio(opt.value);
+                          setManualRatioOverride(opt.value);
+                        }}
+                        aria-pressed={resolvedImageRatio === opt.value}
                         className={`rounded-md px-2 py-0.5 font-semibold tabular-nums transition-colors cursor-pointer whitespace-nowrap ${
-                          imageAspectRatio === opt.value
+                          resolvedImageRatio === opt.value
                             ? 'bg-sky-600 text-white dark:bg-sky-500 dark:text-slate-950'
                             : 'text-slate-600 hover:bg-sky-100 dark:text-slate-300 dark:hover:bg-sky-500/20'
                         }`}
@@ -1480,10 +1681,16 @@ export function ChatWorkspace({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setIsImageGenMode(false)}
+                    onClick={() => {
+                      if (isImageGenMode) {
+                        setIsImageGenMode(false);
+                      } else {
+                        setAutoImageSuppressed(true);
+                      }
+                    }}
                     className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-sky-700 transition-colors hover:bg-sky-200/75 dark:text-sky-300 dark:hover:bg-sky-500/25 cursor-pointer"
-                    aria-label="Turn off Image Mode"
-                    title="Turn off Image Mode"
+                    aria-label={isImageGenMode ? 'Turn off Image Mode' : 'Send as text instead'}
+                    title={isImageGenMode ? 'Turn off Image Mode' : 'Send as text instead'}
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1491,148 +1698,240 @@ export function ChatWorkspace({
               </div>
             )}
 
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                isImageGenMode
-                  ? assistantMode === 'arch'
-                    ? 'Describe an interior, exterior facade, colour palette, or 3D architectural render to generate...'
-                    : assistantMode === 'teacher'
-                    ? 'Describe an educational diagram, science illustration, or classroom visual to generate...'
-                    : 'Describe a scene, concept art, dish, or architectural render to generate...'
-                  : assistantMode === 'arch'
-                  ? 'Ask Arch & Design Studio about interiors, exteriors, colour selection, floor plans, or upload a photo...'
-                  : assistantMode === 'teacher'
-                  ? 'Ask Teacher Studio for poetry analysis, prose notes, grammar worksheets, or science quizzes...'
-                  : 'Ask General AI anything — study notes, recipes, movies & series, startup ideas, or daily tasks...'
-              }
-              className="max-h-44 w-full resize-none bg-transparent px-2.5 py-2 text-sm sm:text-[15px] leading-relaxed text-slate-900 placeholder-slate-400 outline-none dark:text-slate-100 dark:placeholder-slate-500"
-            />
-
-            <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
+            {/* Single Clean Input Row: [+] [Textarea] [Mic] [Send/Stop] */}
+            <div className="flex items-end gap-2">
+              <div ref={plusMenuContainerRef} className="relative shrink-0 pb-0.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!quota.isUnlimited && quota.image.isExceeded) {
-                      onTriggerLimitAlert({
-                        type: 'image',
-                        message: `You've used all ${FREE_IMAGE_LIMIT} free image generations & uploads for this 12-hour window.`,
-                        resetAt: quota.image.resetAt,
-                      });
-                      return;
-                    }
-                    fileInputRef.current?.click();
-                  }}
-                  disabled={attachments.length >= 4 || isStreaming}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300 dark:hover:border-sky-500/45 dark:hover:text-sky-300 disabled:opacity-45 cursor-pointer whitespace-nowrap"
-                  title="Upload room or building photo"
+                  onClick={() => setIsPlusMenuOpen((prev) => !prev)}
+                  disabled={isStreaming}
+                  aria-label="More options"
+                  aria-haspopup="menu"
+                  aria-expanded={isPlusMenuOpen}
+                  title="Add photo, sketch, file, or toggle Image Mode"
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-all cursor-pointer disabled:opacity-45 ${
+                    isPlusMenuOpen || effectiveImageGenMode
+                      ? 'border-sky-400 bg-sky-50 text-sky-700 dark:border-sky-400/60 dark:bg-[#132238] dark:text-sky-300'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-sky-400 hover:bg-sky-50/70 hover:text-sky-700 dark:border-slate-700/90 dark:bg-[#131b30] dark:text-slate-300 dark:hover:border-sky-500/50 dark:hover:text-sky-300'
+                  }`}
                 >
-                  <ImagePlus className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span className="hidden sm:inline">Upload Photo</span>
+                  <Plus
+                    className={`h-4.5 w-4.5 transition-transform duration-200 ${
+                      isPlusMenuOpen ? 'rotate-45' : ''
+                    }`}
+                  />
                 </button>
 
+                {isPlusMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Attachment and creation options"
+                    className="absolute bottom-full left-0 z-30 mb-2.5 w-56 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-[0_18px_48px_rgba(15,23,42,0.16)] dark:border-slate-700/90 dark:bg-[#0f1629] dark:shadow-[0_18px_48px_rgba(0,0,0,0.65)]"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsPlusMenuOpen(false);
+                        if (!quota.isUnlimited && quota.image.isExceeded) {
+                          onTriggerLimitAlert({
+                            type: 'image',
+                            message: `You've used all ${FREE_IMAGE_LIMIT} free image generations & uploads for this 12-hour window.`,
+                            resetAt: quota.image.resetAt,
+                          });
+                          return;
+                        }
+                        if (attachments.length >= 4) {
+                          setVoiceNotice('You can attach up to 4 images per message.');
+                          return;
+                        }
+                        fileInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-[#18233c] cursor-pointer"
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-600 dark:bg-[#132238] dark:text-sky-400">
+                        <ImagePlus className="h-4 w-4" />
+                      </span>
+                      <span className="flex flex-col">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          Upload Photo
+                        </span>
+                        <span className="text-[10.5px] font-normal text-slate-500 dark:text-slate-400">
+                          PNG, JPG, or WebP images
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsPlusMenuOpen(false);
+                        setIsSketchModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-[#18233c] cursor-pointer"
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-purple-50 text-purple-600 dark:bg-[#211736] dark:text-purple-400">
+                        <PenTool className="h-4 w-4" />
+                      </span>
+                      <span className="flex flex-col">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          Sketch / Draw
+                        </span>
+                        <span className="text-[10.5px] font-normal text-slate-500 dark:text-slate-400">
+                          Draw a quick idea or plan
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsPlusMenuOpen(false);
+                        attachFileInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-[#18233c] cursor-pointer"
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-[#112622] dark:text-emerald-400">
+                        <Paperclip className="h-4 w-4" />
+                      </span>
+                      <span className="flex flex-col">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          Attach File
+                        </span>
+                        <span className="text-[10.5px] font-normal text-slate-500 dark:text-slate-400">
+                          Text, code, CSV, JSON, notes
+                        </span>
+                      </span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={isImageGenMode}
+                      onClick={() => {
+                        if (isImageGenMode) {
+                          setIsImageGenMode(false);
+                        } else {
+                          setAutoImageSuppressed(false);
+                          setIsImageGenMode(true);
+                        }
+                        setIsPlusMenuOpen(false);
+                        textareaRef.current?.focus();
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer ${
+                        isImageGenMode
+                          ? 'bg-sky-50 text-sky-900 dark:bg-[#132238] dark:text-sky-100'
+                          : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-[#18233c]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-[#1a1c36] dark:text-indigo-400">
+                          <Wand2 className="h-4 w-4" />
+                        </span>
+                        <span className="flex flex-col">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            Generate Image
+                          </span>
+                          <span className="text-[10.5px] font-normal text-slate-500 dark:text-slate-400">
+                            {isImageGenMode ? 'Active for next message' : 'Or just ask naturally'}
+                          </span>
+                        </span>
+                      </span>
+                      {isImageGenMode && (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={input}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setInput(nextVal);
+                  if (!nextVal.trim()) {
+                    setAutoImageSuppressed(false);
+                    setManualRatioOverride(null);
+                  }
+                }}
+                onKeyDown={handleKeyDown}
+                placeholder={
+                  isImageGenMode
+                    ? assistantMode === 'arch'
+                      ? 'Describe an interior, exterior facade, colour palette, or 3D render...'
+                      : assistantMode === 'teacher'
+                      ? 'Describe an educational diagram or science illustration...'
+                      : 'Describe an image, concept art, or render to generate...'
+                    : assistantMode === 'arch'
+                    ? 'Ask Arch & Design Studio anything or describe a space to design...'
+                    : assistantMode === 'teacher'
+                    ? 'Ask Teacher Studio for notes, worksheets, formulas, or quizzes...'
+                    : 'Ask Nexa Arch AI anything — or say "draw..." to create an image...'
+                }
+                className="max-h-44 min-h-[38px] flex-1 resize-none bg-transparent px-1.5 py-2 text-sm sm:text-[15px] leading-relaxed text-slate-900 placeholder-slate-400 outline-none dark:text-slate-100 dark:placeholder-slate-500"
+              />
+
+              <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
                 <button
                   type="button"
                   onClick={handleToggleVoice}
                   disabled={isStreaming}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    isListening
-                      ? 'border-purple-300 bg-purple-100 text-purple-800 dark:border-purple-500/60 dark:bg-purple-500/20 dark:text-purple-200'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-purple-400 hover:text-purple-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300 dark:hover:border-purple-500/45 dark:hover:text-purple-300'
-                  }`}
+                  aria-label={isListening ? 'Stop voice input' : 'Voice input'}
                   title={isListening ? 'Stop voice input' : 'Voice input'}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer disabled:opacity-45 ${
+                    isListening
+                      ? 'border-purple-400 bg-purple-100 text-purple-700 dark:border-purple-500/60 dark:bg-purple-500/20 dark:text-purple-200'
+                      : 'border-transparent text-slate-500 hover:bg-slate-100 hover:text-purple-600 dark:text-slate-400 dark:hover:bg-[#131b30] dark:hover:text-purple-300'
+                  }`}
                 >
                   {isListening ? (
-                    <MicOff className="h-4 w-4 text-purple-600 dark:text-purple-300 shrink-0" />
+                    <MicOff className="h-4.5 w-4.5" />
                   ) : (
-                    <Mic className="h-4 w-4 text-purple-600 dark:text-purple-400 shrink-0" />
+                    <Mic className="h-4.5 w-4.5" />
                   )}
-                  <span className="hidden sm:inline">{isListening ? 'Listening' : 'Voice'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setIsImageGenMode((prev) => !prev)}
-                  disabled={isStreaming}
-                  aria-pressed={isImageGenMode}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                    isImageGenMode
-                      ? 'border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-400/55 dark:bg-[#132238] dark:text-sky-100'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-400 hover:text-sky-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300 dark:hover:border-sky-500/45 dark:hover:text-sky-300'
-                  }`}
-                  title="Toggle AI image generation"
-                >
-                  <Wand2
-                    className={`h-4 w-4 shrink-0 ${
-                      isImageGenMode
-                        ? 'text-sky-600 dark:text-sky-300'
-                        : 'text-indigo-600 dark:text-indigo-400'
-                    }`}
-                  />
-                  <span>Generate Image</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setIsVideoSoonOpen(true)}
-                  disabled={isStreaming}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-all hover:border-rose-300 hover:text-rose-700 dark:border-slate-800 dark:bg-slate-900/80 dark:text-slate-300 dark:hover:border-rose-500/40 dark:hover:text-rose-200 cursor-pointer whitespace-nowrap"
-                  title="AI Video generation — Pro feature launching soon"
-                >
-                  <Video className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
-                  <span>Generate Video</span>
-                  <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none tracking-tight text-rose-700 dark:bg-[#321826] dark:text-rose-200">
-                    Pro • Soon
-                  </span>
-                </button>
+                {isStreaming ? (
+                  <button
+                    type="button"
+                    onClick={onStopStreaming}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200 dark:hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
+                    aria-label="Stop generating"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={submitCurrent}
+                    disabled={!input.trim() && attachments.length === 0 && attachedFiles.length === 0}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-r from-sky-500 to-purple-600 text-white shadow-[0_6px_18px_rgba(56,189,248,0.25)] transition-all hover:from-sky-400 hover:to-purple-500 disabled:opacity-35 disabled:shadow-none cursor-pointer shrink-0"
+                    aria-label="Send message"
+                  >
+                    <ArrowUp className="h-4.5 w-4.5" />
+                  </button>
+                )}
               </div>
-
-              {isStreaming ? (
-                <button
-                  type="button"
-                  onClick={onStopStreaming}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-500/50 dark:bg-rose-500/15 dark:text-rose-200 dark:hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
-                  aria-label="Stop generating"
-                >
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={submitCurrent}
-                  disabled={!input.trim() && attachments.length === 0}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-r from-sky-500 to-purple-600 text-white shadow-[0_6px_18px_rgba(56,189,248,0.25)] transition-all hover:from-sky-400 hover:to-purple-500 disabled:opacity-35 disabled:shadow-none cursor-pointer shrink-0"
-                  aria-label="Send message"
-                >
-                  <ArrowUp className="h-4.5 w-4.5" />
-                </button>
-              )}
             </div>
           </div>
           <p className="mt-2 text-center text-[11px] text-slate-500">
             {!quota.isUnlimited &&
-            isImageGenMode &&
+            effectiveImageGenMode &&
             (quota.image.remaining ?? 0) > 0 &&
             (quota.image.remaining ?? 0) <= 2 ? (
               <span className="tabular-nums text-amber-600 dark:text-amber-400">
                 {quota.image.remaining} of {FREE_IMAGE_LIMIT} free image slots left in your 12-hour window.
               </span>
             ) : !quota.isUnlimited &&
-              !isImageGenMode &&
+              !effectiveImageGenMode &&
               (quota.text.remaining ?? 0) > 0 &&
               (quota.text.remaining ?? 0) <= 5 ? (
               <span className="tabular-nums text-amber-600 dark:text-amber-400">
@@ -1649,71 +1948,12 @@ export function ChatWorkspace({
         </div>
       </div>
 
-      {/* Friendly Video Coming Soon Modal */}
-      {isVideoSoonOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 dark:bg-slate-950/80 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="video-soon-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setIsVideoSoonOpen(false);
-          }}
-        >
-          <div className="relative w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_24px_60px_rgba(15,23,42,0.18)] dark:border-slate-800 dark:bg-[#0f131f] dark:shadow-[0_24px_80px_rgba(0,0,0,0.75)]">
-            <button
-              type="button"
-              onClick={() => setIsVideoSoonOpen(false)}
-              className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100 cursor-pointer"
-              aria-label="Close video announcement"
-            >
-              <X className="h-4 w-4" />
-            </button>
-
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-500/35 dark:bg-[#2a1420] dark:text-rose-300">
-              <Video className="h-5 w-5" />
-            </div>
-
-            <div className="mt-4 flex items-center gap-2">
-              <h3
-                id="video-soon-title"
-                className="font-display text-lg font-semibold text-slate-900 dark:text-slate-50"
-              >
-                Video generation is launching soon!
-              </h3>
-            </div>
-            <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-300">
-              Pro • Upcoming Feature
-            </p>
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              We&apos;re putting the finishing touches on cinematic AI video walkthroughs and motion
-              clips. In the meantime, try <strong className="font-semibold text-slate-900 dark:text-white">Generate Image</strong> for instant high-resolution visuals.
-            </p>
-
-            <div className="mt-5 flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsVideoSoonOpen(false);
-                  setIsImageGenMode(true);
-                  textareaRef.current?.focus();
-                }}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-sky-400 hover:text-sky-700 dark:border-slate-700 dark:bg-[#181e2e] dark:text-slate-200 dark:hover:border-sky-500/50 cursor-pointer"
-              >
-                <Wand2 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-                <span>Try Generate Image</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsVideoSoonOpen(false)}
-                className="flex-1 rounded-xl bg-gradient-to-r from-sky-500 to-purple-600 px-3.5 py-2.5 text-xs font-semibold text-white transition-all hover:from-sky-400 hover:to-purple-500 cursor-pointer"
-              >
-                Got it
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Interactive Sketch / Draw Modal */}
+      <SketchModal
+        isOpen={isSketchModalOpen}
+        onClose={() => setIsSketchModalOpen(false)}
+        onAttach={handleAttachSketch}
+      />
     </div>
   );
 }

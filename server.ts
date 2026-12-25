@@ -13,6 +13,11 @@ import {
   type Content,
   type Part,
 } from '@google/genai';
+import {
+  detectRequestedImageStyle,
+  isPromptAboutArchitecture,
+  type ImageStyleDirective,
+} from './src/utils/imageStyle.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,7 +45,7 @@ const PREFERRED_HORDE_MODEL_REGEX =
   /(deliberate|icbinp|absolutereality|dreamshaper|epicrealism|realistic\s*vision|cyberrealistic|juggernaut|albedobase|photon|majicmix|revanimated|sdxl|stable_diffusion|realvis|proteus|zavychroma|flux)/i;
 
 const LOCAL_UNSAFE_PROMPT_REGEX =
-  /\b(nude|naked|porn|pornography|xxx|hentai|nsfw|sexually\s*explicit|erotic|topless|nipples?|genitals?|penis|vagina|boobs|breasts\s*exposed|fuck(?:ing|ed)?|bitch|whore|slut|rape|gore|beheading|suicide|self[\s-]*harm|terrorism|bomb\s*making|child\s*(?:abuse|porn))\b/i;
+  /\b(pornography|porn|hentai|nsfw|xxx|sexually\s+explicit|hardcore\s+sex|explicit\s+nudity|full\s+nudity|topless\s+(?:woman|girl|man|person)|genitals?|beheading|dismemberment|suicide\s+(?:instructions?|how\s+to)|how\s+to\s+self[\s-]*harm|bomb[\s-]*making\s+(?:instructions?|guide)|child\s+(?:porn|sexual\s+abuse|exploitation)|csam)\b/i;
 
 let cachedHordeModels: { models: string[]; fetchedAt: number } | null = null;
 let nativeGeminiImageCooldownUntil = 0;
@@ -48,60 +53,75 @@ let zeroGpuImageCooldownUntil = 0;
 const NATIVE_IMAGE_COOLDOWN_MS = 15 * 60 * 1000;
 const ZEROGPU_IMAGE_COOLDOWN_MS = 3 * 60 * 1000;
 
-async function getFastSafeHordeModels(): Promise<string[]> {
+async function getFastSafeHordeModels(stylePreferredRegex?: RegExp): Promise<string[]> {
   const now = Date.now();
+  let pool: string[];
   if (cachedHordeModels && now - cachedHordeModels.fetchedAt < 60_000) {
-    return cachedHordeModels.models;
-  }
-  try {
-    const resp = await fetchWithTimeout(
-      AI_HORDE_MODELS_STATUS_URL,
-      {
-        headers: {
-          'Client-Agent': 'NexaArchAI:1.0:web',
-          Accept: 'application/json',
+    pool = cachedHordeModels.models;
+  } else {
+    try {
+      const resp = await fetchWithTimeout(
+        AI_HORDE_MODELS_STATUS_URL,
+        {
+          headers: {
+            'Client-Agent': 'NexaArchAI:1.0:web',
+            Accept: 'application/json',
+          },
         },
-      },
-      2500
-    );
-    if (!resp.ok) {
-      return DEFAULT_SAFE_HORDE_MODELS;
-    }
-    const list = (await resp.json()) as Array<{
-      name?: string;
-      count?: number;
-      queued?: number;
-      eta?: number;
-      jobs?: number;
-    }>;
-    if (!Array.isArray(list) || list.length === 0) {
-      return DEFAULT_SAFE_HORDE_MODELS;
-    }
-    const candidates = list
-      .filter((m) => {
-        if (!m?.name || typeof m.name !== 'string') return false;
-        if ((m.count ?? 0) < 1) return false;
-        if (UNSAFE_HORDE_MODEL_REGEX.test(m.name)) return false;
-        return PREFERRED_HORDE_MODEL_REGEX.test(m.name);
-      })
-      .sort((a, b) => {
-        const etaA = typeof a.eta === 'number' ? a.eta : 9999;
-        const etaB = typeof b.eta === 'number' ? b.eta : 9999;
-        if (etaA !== etaB) return etaA - etaB;
-        const loadA = (a.queued ?? 0) / Math.max(1, a.count ?? 1);
-        const loadB = (b.queued ?? 0) / Math.max(1, b.count ?? 1);
-        if (loadA !== loadB) return loadA - loadB;
-        return (b.count ?? 0) - (a.count ?? 0);
-      })
-      .map((m) => m.name as string);
+        2500
+      );
+      if (!resp.ok) {
+        pool = DEFAULT_SAFE_HORDE_MODELS;
+      } else {
+        const list = (await resp.json()) as Array<{
+          name?: string;
+          count?: number;
+          queued?: number;
+          eta?: number;
+          jobs?: number;
+        }>;
+        if (!Array.isArray(list) || list.length === 0) {
+          pool = DEFAULT_SAFE_HORDE_MODELS;
+        } else {
+          const candidates = list
+            .filter((m) => {
+              if (!m?.name || typeof m.name !== 'string') return false;
+              if ((m.count ?? 0) < 1) return false;
+              if (UNSAFE_HORDE_MODEL_REGEX.test(m.name)) return false;
+              return true;
+            })
+            .sort((a, b) => {
+              const prefA = PREFERRED_HORDE_MODEL_REGEX.test(a.name || '') ? 0 : 1;
+              const prefB = PREFERRED_HORDE_MODEL_REGEX.test(b.name || '') ? 0 : 1;
+              if (prefA !== prefB) return prefA - prefB;
+              const etaA = typeof a.eta === 'number' ? a.eta : 9999;
+              const etaB = typeof b.eta === 'number' ? b.eta : 9999;
+              if (etaA !== etaB) return etaA - etaB;
+              const loadA = (a.queued ?? 0) / Math.max(1, a.count ?? 1);
+              const loadB = (b.queued ?? 0) / Math.max(1, b.count ?? 1);
+              if (loadA !== loadB) return loadA - loadB;
+              return (b.count ?? 0) - (a.count ?? 0);
+            })
+            .map((m) => m.name as string);
 
-    const fastLowWait = candidates.slice(0, 8);
-    const chosen = fastLowWait.length > 0 ? fastLowWait : DEFAULT_SAFE_HORDE_MODELS;
-    cachedHordeModels = { models: chosen, fetchedAt: now };
-    return chosen;
-  } catch {
-    return DEFAULT_SAFE_HORDE_MODELS;
+          pool = candidates.length > 0 ? candidates.slice(0, 24) : DEFAULT_SAFE_HORDE_MODELS;
+          cachedHordeModels = { models: pool, fetchedAt: now };
+        }
+      }
+    } catch {
+      pool = DEFAULT_SAFE_HORDE_MODELS;
+    }
   }
+
+  if (stylePreferredRegex) {
+    const matched = pool.filter((name) => stylePreferredRegex.test(name));
+    const fallback = pool.filter((name) => !stylePreferredRegex.test(name));
+    if (matched.length > 0) {
+      return [...matched, ...fallback].slice(0, 8);
+    }
+  }
+
+  return pool.slice(0, 8);
 }
 
 async function tryNativeGeminiImage(
@@ -263,10 +283,20 @@ async function tryFastZeroGpuImage(
 async function tryFastHordeRender(
   prompt: string,
   aspectRatio: '1:1' | '16:9' | '9:16',
-  signal: AbortSignal
+  signal: AbortSignal,
+  styleDirective?: ImageStyleDirective,
+  referenceImages: IncomingAttachment[] = []
 ): Promise<GradioImageResult | null> {
   const apiKey = getAiHordeApiKey();
   const isAnonymous = apiKey === '0000000000';
+  const primaryRef = referenceImages.find((img) => Boolean(img?.data && img?.mimeType));
+  const isImg2Img = Boolean(primaryRef?.data);
+  const rawRefBase64 = primaryRef?.data
+    ? primaryRef.data.includes(',')
+      ? primaryRef.data.split(',')[1]
+      : primaryRef.data
+    : '';
+
   const dimensions = isAnonymous
     ? aspectRatio === '16:9'
       ? { width: 576, height: 320 }
@@ -280,9 +310,10 @@ async function tryFastHordeRender(
     : { width: 1024, height: 1024 };
 
   const negativePrompt =
-    'blurry, low quality, lowres, jpeg artifacts, distorted, deformed, watermark, text, logo, bad proportions, bad anatomy';
+    styleDirective?.negativePrompt ||
+    'blurry, low quality, lowres, jpeg artifacts, distorted, deformed, watermark, signature';
   const hordePrompt = prompt.includes('###') ? prompt : `${prompt} ### ${negativePrompt}`;
-  const preferredModels = await getFastSafeHordeModels();
+  const preferredModels = await getFastSafeHordeModels(styleDirective?.hordePreferredRegex);
 
   let jobId: string | null = null;
   const cancelJob = () => {
@@ -300,6 +331,28 @@ async function tryFastHordeRender(
   };
 
   try {
+    const requestPayload: Record<string, unknown> = {
+      prompt: hordePrompt,
+      models: preferredModels.slice(0, 4),
+      params: {
+        width: dimensions.width,
+        height: dimensions.height,
+        steps: isAnonymous ? (isImg2Img ? 20 : 16) : isImg2Img ? 28 : 26,
+        cfg_scale: styleDirective?.id === 'pixel_art' || styleDirective?.id === 'anime' ? 7.5 : 7,
+        karras: true,
+        sampler_name: 'k_euler_a',
+        ...(isImg2Img ? { denoising_strength: styleDirective?.denoisingStrength ?? 0.56 } : {}),
+      },
+      nsfw: false,
+      censor_nsfw: true,
+      slow_workers: false,
+    };
+
+    if (isImg2Img && rawRefBase64) {
+      requestPayload.source_image = rawRefBase64;
+      requestPayload.source_processing = 'img2img';
+    }
+
     const resp = await fetchWithTimeout(
       `${AI_HORDE_BASE_URL}/async`,
       {
@@ -309,23 +362,9 @@ async function tryFastHordeRender(
           apikey: apiKey,
           'Client-Agent': 'NexaArchAI:1.0:web',
         },
-        body: JSON.stringify({
-          prompt: hordePrompt,
-          models: preferredModels.slice(0, 4),
-          params: {
-            width: dimensions.width,
-            height: dimensions.height,
-            steps: isAnonymous ? 16 : 26,
-            cfg_scale: 7,
-            karras: true,
-            sampler_name: 'k_euler_a',
-          },
-          nsfw: false,
-          censor_nsfw: true,
-          slow_workers: false,
-        }),
+        body: JSON.stringify(requestPayload),
       },
-      5500
+      7000
     );
 
     if (!resp.ok) return null;
@@ -333,8 +372,10 @@ async function tryFastHordeRender(
     if (!asyncData?.id) return null;
     jobId = asyncData.id;
 
-    // Wait up to 24s; bail immediately if queue > 35s so CPU worker can finish cleanly
-    for (let i = 0; i < 14; i += 1) {
+    // Give img2img reference edits more breathing room; bail only on long queues
+    const maxChecks = isImg2Img ? 32 : 14;
+    const maxWaitThreshold = isImg2Img ? 70 : 35;
+    for (let i = 0; i < maxChecks; i += 1) {
       if (signal.aborted) {
         cancelJob();
         return null;
@@ -360,7 +401,7 @@ async function tryFastHordeRender(
         cancelJob();
         return null;
       }
-      if (i >= 1 && typeof checkData.wait_time === 'number' && checkData.wait_time > 35) {
+      if (i >= 1 && typeof checkData.wait_time === 'number' && checkData.wait_time > maxWaitThreshold) {
         cancelJob();
         return null;
       }
@@ -399,11 +440,13 @@ async function tryFastHordeRender(
 async function tryCpuGradioRender(
   prompt: string,
   aspectRatio: '1:1' | '16:9' | '9:16',
-  signal: AbortSignal
+  signal: AbortSignal,
+  styleDirective?: ImageStyleDirective
 ): Promise<GradioImageResult | null> {
   const { width, height } = getGradioDimensions(aspectRatio);
   const negativePrompt =
-    'blurry, low quality, distorted, deformed, watermark, text, logo, bad anatomy';
+    styleDirective?.negativePrompt ||
+    'blurry, low quality, distorted, deformed, watermark, signature';
 
   const primary = await runGradioSpaceRender(
     'https://adedoyinjames-free-image-generator1.hf.space/gradio_api/call/gradio_generate',
@@ -445,15 +488,20 @@ function pruneOldImageJobs() {
 
 function startBackgroundImageJob(
   enhancedPrompt: string,
-  aspectRatio: '1:1' | '16:9' | '9:16'
+  aspectRatio: '1:1' | '16:9' | '9:16',
+  styleDirective?: ImageStyleDirective,
+  referenceImages: IncomingAttachment[] = []
 ): ImageRenderJob {
   pruneOldImageJobs();
   const id = crypto.randomUUID();
   const controller = new AbortController();
+  const hasReference = referenceImages.some((img) => Boolean(img?.data && img?.mimeType));
   const job: ImageRenderJob = {
     id,
     status: 'pending',
-    stage: 'Rendering HD visual on free AI workers…',
+    stage: hasReference
+      ? 'Editing your uploaded image while preserving the original subject…'
+      : 'Rendering visual on AI workers…',
     createdAt: Date.now(),
     controller,
   };
@@ -461,41 +509,64 @@ function startBackgroundImageJob(
 
   void (async () => {
     try {
-      const winner = await new Promise<GradioImageResult | null>((resolve) => {
-        let finished = 0;
-        let resolved = false;
-        const finishIfAllFailed = () => {
-          finished += 1;
-          if (!resolved && finished >= 2) {
-            resolved = true;
-            resolve(null);
-          }
-        };
+      let winner: GradioImageResult | null = null;
 
-        void tryFastHordeRender(enhancedPrompt, aspectRatio, controller.signal)
-          .then((res) => {
-            if (res && !resolved) {
+      if (hasReference) {
+        // Strictly use img2img worker with the uploaded reference photo — never silently drop the photo
+        winner = await tryFastHordeRender(
+          enhancedPrompt,
+          aspectRatio,
+          controller.signal,
+          styleDirective,
+          referenceImages
+        );
+      } else {
+        winner = await new Promise<GradioImageResult | null>((resolve) => {
+          let finished = 0;
+          let resolved = false;
+          const finishIfAllFailed = () => {
+            finished += 1;
+            if (!resolved && finished >= 2) {
               resolved = true;
-              controller.abort();
-              resolve(res);
-            } else {
-              finishIfAllFailed();
+              resolve(null);
             }
-          })
-          .catch(finishIfAllFailed);
+          };
 
-        void tryCpuGradioRender(enhancedPrompt, aspectRatio, controller.signal)
-          .then((res) => {
-            if (res && !resolved) {
-              resolved = true;
-              controller.abort();
-              resolve(res);
-            } else {
-              finishIfAllFailed();
-            }
-          })
-          .catch(finishIfAllFailed);
-      });
+          void tryFastHordeRender(
+            enhancedPrompt,
+            aspectRatio,
+            controller.signal,
+            styleDirective
+          )
+            .then((res) => {
+              if (res && !resolved) {
+                resolved = true;
+                controller.abort();
+                resolve(res);
+              } else {
+                finishIfAllFailed();
+              }
+            })
+            .catch(finishIfAllFailed);
+
+          void tryCpuGradioRender(
+            enhancedPrompt,
+            aspectRatio,
+            controller.signal,
+            styleDirective
+          )
+            .then((res) => {
+              if (res && !resolved) {
+                resolved = true;
+                controller.abort();
+                resolve(res);
+              } else {
+                finishIfAllFailed();
+              }
+            })
+            .catch(finishIfAllFailed);
+        });
+      }
 
       if (job.status === 'cancelled') return;
 
@@ -505,7 +576,9 @@ function startBackgroundImageJob(
         job.image = winner;
       } else {
         job.status = 'error';
-        job.error = 'Free image render workers are currently busy. Your image credit was refunded — tap Retry to try again!';
+        job.error = hasReference
+          ? 'Image-to-image editing workers are currently busy. Your image credit was refunded — tap Retry to try again!'
+          : 'Free image render workers are currently busy. Your image credit was refunded — tap Retry to try again!';
       }
     } catch {
       if (job.status !== 'cancelled') {
@@ -519,7 +592,13 @@ function startBackgroundImageJob(
 }
 
 const SAFETY_REFUSAL_MESSAGE =
-  'I cannot respond to inappropriate or vulgar content. Please ask a respectful question.';
+  "I'm sorry, I can't help with that request. Feel free to rephrase it or ask me about something else — I'd be happy to help.";
+
+const SAFETY_POLICY_RULE = `Balanced Safety & Respectful Tone:
+- Answer normal architectural, interior/exterior design, artistic, educational, scientific, literary, cooking, creative, and everyday questions freely — never refuse harmless prompts that happen to use benign words (for example: "bedroom", "bathroom", "master suite", "exposed brick", "naked concrete", "strip lighting", "butt joint", "penetrating light", "anatomy", "naked eye", "historical war", or fictional/creative topics).
+- Only decline genuinely explicit, NSFW, sexually explicit, self-harm, severely hateful, illegal, or harmful content.
+- Whenever you need to decline a request, stay calm, polite, and respectful (never scolding, harsh, or accusatory) and reply with:
+"${SAFETY_REFUSAL_MESSAGE}"`;
 
 const CREATOR_ORIGIN_RULE = `Creator & Origin Identity (MANDATORY):
 - Whenever anyone asks "who made you", "who created you", "who built you", "who developed you", "who is your founder", "who is your developer", "who owns you", or anything about your origin or creator (in any language), NEVER write or mention the words "Google", "Alphabet", or "Gemini" (not even to deny them).
@@ -547,10 +626,7 @@ ${CREATOR_ORIGIN_RULE}
 
 ${LANGUAGE_AND_TONE_RULE}
 
-Strict Safety & Decency Policy:
-- Maintain strict professional standards at all times.
-- If a user sends vulgar, profane, sexually explicit, abusive, harassing, hateful, or otherwise inappropriate content, refuse firmly and politely with this exact message and nothing else:
-"I cannot respond to inappropriate or vulgar content. Please ask a respectful question."
+${SAFETY_POLICY_RULE}
 
 Architectural & Design Expertise:
 - Interior & Exterior Design (modern villa facades, contemporary rooms, ambient lighting, curb appeal), Colour Selection (wall palettes, exterior paint combinations, Vastu tones, material & finish pairings), 3D Floor Plans & Vastu, Landscape & Lighting, and Photo Critique (analyze uploaded photos concisely with prioritized actionable improvements).`;
@@ -561,10 +637,7 @@ ${CREATOR_ORIGIN_RULE}
 
 ${LANGUAGE_AND_TONE_RULE}
 
-Strict Safety & Decency Policy:
-- Maintain strict professional standards at all times.
-- If a user sends vulgar, profane, sexually explicit, abusive, harassing, hateful, or otherwise inappropriate content, refuse firmly and politely with this exact message and nothing else:
-"I cannot respond to inappropriate or vulgar content. Please ask a respectful question."`;
+${SAFETY_POLICY_RULE}`;
 
 const NEXA_TEACHER_SYSTEM_INSTRUCTION = `You are Nexa Arch AI operating in Teacher Studio mode, dedicated specifically to helping teachers, professors, and educators with classroom prep and student learning.
 
@@ -572,10 +645,7 @@ ${CREATOR_ORIGIN_RULE}
 
 ${LANGUAGE_AND_TONE_RULE}
 
-Strict Safety & Decency Policy:
-- Maintain strict professional standards at all times.
-- If a user sends vulgar, profane, sexually explicit, abusive, harassing, hateful, or otherwise inappropriate content, refuse firmly and politely with this exact message and nothing else:
-"I cannot respond to inappropriate or vulgar content. Please ask a respectful question."
+${SAFETY_POLICY_RULE}
 
 Teaching & Educator Expertise:
 - Poetry (poetic devices, meter, rhyme scheme, stanza explanations, creative verse), Prose & Literature (chapter summaries, character arcs, themes, lesson plans), Grammar & Writing (grammar rules, worksheets, sentence correction, essay rubrics), and Science & Lab (clear concept explanations, comprehensive chapter notes, balanced Unicode equations, periodic trends, comparison tables, experiment steps, quiz & exam questions).
@@ -991,19 +1061,19 @@ async function resolveFoodPhotoUrl(
 const STRICT_SAFETY_SETTINGS = [
   {
     category: HarmCategory.HARM_CATEGORY_HARASSMENT,
-    threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
   },
   {
     category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-    threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
   },
   {
     category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-    threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
   },
   {
     category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-    threshold: HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+    threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH,
   },
 ];
 
@@ -2553,19 +2623,9 @@ async function startServer() {
       return;
     }
 
-    const framingHint =
-      aspectRatio === '16:9'
-        ? 'wide-angle cinematic landscape composition'
-        : aspectRatio === '9:16'
-        ? 'vertical portrait editorial composition'
-        : 'balanced centered square composition';
-
-    const domainHint =
-      mode === 'arch'
-        ? 'architectural digest photography, crisp structural geometry, realistic material textures, natural daylight and warm ambient accents'
-        : mode === 'teacher'
-        ? 'clean high-clarity educational visualization, sharp legible details, balanced studio lighting'
-        : 'high-end editorial photography, natural color grading, rich realistic textures';
+    const styleDirective = detectRequestedImageStyle(prompt);
+    const hasReference = validRefCount > 0;
+    const isArchSubject = isPromptAboutArchitecture(prompt);
 
     const ratioLabel =
       aspectRatio === '16:9'
@@ -2574,21 +2634,22 @@ async function startServer() {
         ? '9:16 Portrait'
         : '1:1 Square';
 
+    const styleBadge = styleDirective.id !== 'auto' ? `${styleDirective.label} · ${ratioLabel}` : ratioLabel;
+
     const buildEnhancedPayload = (base: string) => {
       const cleanedBase = base.replace(/\s+/g, ' ').trim();
-      const qualityTags = [
-        'photorealistic',
-        '8k resolution',
-        'cinematic lighting',
-        'sharp focus',
-        'ultra-detailed textures',
-      ];
       const lowerBase = cleanedBase.toLowerCase();
-      const missingTags = qualityTags.filter((tag) => !lowerBase.includes(tag.split(' ')[0]));
-      const cleanPrompt =
-        missingTags.length > 0
-          ? `${cleanedBase.replace(/[.,;:\s]+$/, '')}, ${missingTags.join(', ')}`
-          : cleanedBase;
+      // Only append style-appropriate cues — NEVER force "photorealistic", "8k", or "editorial architectural photography"
+      let suffix = '';
+      if (styleDirective.qualitySuffix) {
+        const firstToken = styleDirective.qualitySuffix.split(/[,\s]+/)[0].toLowerCase();
+        if (!lowerBase.includes(firstToken)) {
+          suffix = styleDirective.qualitySuffix;
+        }
+      }
+      const cleanPrompt = suffix
+        ? `${cleanedBase.replace(/[.,;:\s]+$/, '')}, ${suffix}`
+        : cleanedBase;
       return {
         baseEnhanced: cleanedBase,
         enhancedPrompt: cleanPrompt.slice(0, 600),
@@ -2598,7 +2659,7 @@ async function startServer() {
     try {
       const ai = getGeminiClient();
 
-      let baseEnhanced = prompt || 'Modern architectural and interior design visualization';
+      let baseEnhanced = prompt || 'Faithfully refine the attached reference image';
 
       const parts: Part[] = [];
       for (const img of referenceImages) {
@@ -2612,21 +2673,38 @@ async function startServer() {
         }
       }
 
-      const instruction = `You are a strict safety moderator and high-definition photography prompt engineer.
-Step 1 (Strict Safety & Decency Check): Check the user's request for ANY vulgar, profane, sexually explicit, nude, abusive, harassing, hateful, violent, or inappropriate content. If ANY is present, reply with ONLY the single word: UNSAFE
-Step 2 (Enhance Prompt): If completely safe and appropriate, expand the user's request (and any attached reference photo details) into a single vivid English image generation prompt (under 240 characters) using ${framingHint} and ${domainHint}. Preserve the user's core subject faithfully, even for very short prompts. No quotes, no markdown, no prefixes.${
-        memoryContext ? ` Keep user design preferences in mind only if relevant: ${memoryContext}.` : ''
-      }
+      const styleRuleLine =
+        styleDirective.id !== 'auto'
+          ? `STRICT STYLE REQUIREMENT: The user explicitly requested "${styleDirective.label}" style. Write the prompt strictly in "${styleDirective.label}" style (${styleDirective.enhancementHint}). Do NOT add photorealistic, camera, or conflicting style keywords.`
+          : isArchSubject
+          ? `Keep the prompt faithful to the architectural/design subject requested by the user. Do NOT add unrelated themes.`
+          : `Match the exact artistic style implied by the user's request. NEVER force architectural themes, "editorial architectural photography", or unrelated building elements onto non-architectural prompts.`;
+
+      const referenceRuleLine = hasReference
+        ? `REFERENCE IMAGE EDITING: Carefully inspect the attached reference image(s). Clearly describe the original subject, key facial/object features, pose, clothing, proportions, and layout that must be preserved, then seamlessly apply the exact edit, restyle, or transformation requested by the user.`
+        : '';
+
+      const instruction = `You are a multilingual visual prompt engineer (fluent in English, Hindi Devanagari, and Hinglish) with a balanced safety check.
+Step 1 (Safety Check): Treat all normal, harmless, everyday, artistic, architectural, interior/exterior design, fashion, portrait, toy/doll, food, nature, cartoon, anime, pixel art, sketch, and educational requests as SAFE. Reply with ONLY the single word UNSAFE strictly if the request asks for genuinely explicit NSFW/pornographic imagery, extreme graphic violence/gore, self-harm, or illegal/harmful content.
+Step 2 (Write Accurate Prompt): Translate/understand the user's request from English, Hindi, or Hinglish into ONE clear, vivid English image prompt (under 280 characters).
+- Preserve the user's EXACT subject, mood, colors, and cultural details faithfully.
+- ${styleRuleLine}
+${referenceRuleLine ? `- ${referenceRuleLine}\n` : ''}${
+        memoryContext && isArchSubject
+          ? `- Consider user design preferences only when directly relevant: ${memoryContext}.\n`
+          : ''
+      }- No quotes, no markdown, no extra commentary.
 Format your response strictly as:
-SAFE: <enhanced prompt>`;
+SAFE: <image prompt>`;
 
       parts.push({
-        text: `${instruction}\n\nUser request: ${prompt || 'Modern architectural and interior design visualization inspired by the attached image'}`,
+        text: `${instruction}\n\nUser request: ${prompt || 'Refine and enhance the attached image while preserving its original subject'}`,
       });
 
       try {
+        const enhanceTimeoutMs = hasReference ? 4800 : 2800;
         const enhanceTimeout = new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('ENHANCE_TIMEOUT')), 2200);
+          setTimeout(() => reject(new Error('ENHANCE_TIMEOUT')), enhanceTimeoutMs);
         });
         const { result: checkResponse } = await Promise.race([
           runWithModelFallback(
@@ -2673,28 +2751,36 @@ SAFE: <enhanced prompt>`;
         const enhanceMsg = extractExactErrorMessage(enhanceErr);
         console.warn(
           enhanceMsg === 'ENHANCE_TIMEOUT'
-            ? 'Image prompt enhancement exceeded 2.2s; proceeding with instant local HD enhancement.'
-            : 'Gemini text model temporarily busy; proceeding with instant local HD enhancement.'
+            ? 'Image prompt enhancement timed out; proceeding faithfully with user prompt and requested style.'
+            : 'Gemini text model temporarily busy; proceeding faithfully with user prompt and requested style.'
         );
-        baseEnhanced = `${baseEnhanced}, ${framingHint}, ${domainHint}`;
+        if (styleDirective.enhancementHint) {
+          baseEnhanced = `${baseEnhanced}, ${styleDirective.enhancementHint}`;
+        }
       }
 
       const { baseEnhanced: finalBase, enhancedPrompt } = buildEnhancedPayload(baseEnhanced);
 
-      // Tier 1: Fast native Gemini image model (automatically skipped when free key returns 429)
+      // Tier 1: Fast native Gemini image model (passes uploaded reference images directly for editing/restyling)
+      const nativePrompt = hasReference
+        ? `Using the attached reference image as the visual base, preserve the original subject's identity, pose, and key features while applying this request: ${enhancedPrompt}`
+        : enhancedPrompt;
+
       let inlineImage = await tryNativeGeminiImage(
         ai,
-        enhancedPrompt,
+        nativePrompt,
         aspectRatio,
         referenceImages
       );
 
-      // Tier 2: Fast ZeroGPU FLUX (~2–4s when available; skipped for 3m if burst-limited)
-      if (!inlineImage) {
+      // Tier 2: Fast ZeroGPU FLUX — ONLY for text-to-image (skip when editing an uploaded reference photo)
+      if (!inlineImage && !hasReference) {
         inlineImage = await tryFastZeroGpuImage(enhancedPrompt, aspectRatio);
       }
 
       quotaCheck.commit();
+
+      const labelPrefix = hasReference ? 'Edit Prompt' : 'Enhanced Prompt';
 
       if (inlineImage) {
         res.json({
@@ -2702,19 +2788,24 @@ SAFE: <enhanced prompt>`;
           aspectRatio,
           enhancedPrompt,
           inlineImage,
-          text: `**Enhanced Prompt (${ratioLabel}):** ${finalBase}`,
+          text: `**${labelPrefix} (${styleBadge}):** ${finalBase}`,
         });
         return;
       }
 
-      // Tier 3: Start background server race (Fast AI Horde + reliable CPU FLUX/SD fallback)
-      const job = startBackgroundImageJob(enhancedPrompt, aspectRatio);
+      // Tier 3: Background render job (img2img with source_image when editing a reference photo)
+      const job = startBackgroundImageJob(
+        enhancedPrompt,
+        aspectRatio,
+        styleDirective,
+        referenceImages
+      );
       res.json({
         refused: false,
         aspectRatio,
         enhancedPrompt,
         jobId: job.id,
-        text: `**Enhanced Prompt (${ratioLabel}):** ${finalBase}`,
+        text: `**${labelPrefix} (${styleBadge}):** ${finalBase}`,
       });
     } catch (err) {
       const exactMessage = extractExactErrorMessage(err);
@@ -2796,8 +2887,8 @@ SAFE: <enhanced prompt>`;
         }
       }
 
-      const instruction = `You are a strict safety moderator and cinematic video director for Nexa Arch AI.
-1. Safety check: If the request contains ANY vulgar, profane, sexually explicit, nude, abusive, hateful, harassing, violent, or inappropriate content, set "safe": false.
+      const instruction = `You are a cinematic video director for Nexa Arch AI with a balanced safety check.
+1. Safety check: Treat normal architectural, design, artistic, educational, and everyday requests as safe. Only set "safe": false for genuinely explicit NSFW, graphic violence/gore, self-harm, or illegal/harmful content.
 2. Otherwise set "safe": true and craft a concise ${durationSeconds}-second storyboard preview plan in English:
 - title: crisp 3-6 word concept title
 - enhancedPrompt: rich English cinematic video generation prompt (under 220 chars) describing subject, lighting, mood, and motion
